@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#14171c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style"
+        content="black-translucent">
+
+  <title>Ricochet</title>
+  <meta name="description"
+        content="Competitive physics-based arena combat.">
+
+  <link rel="stylesheet" href="./style.css">
+</head>
+
+<body>
+  <main id="app">
+
+    <!-- Match header -->
+    <header id="game-header">
+      <div class="brand">RICOCHET</div>
+
+      <div class="match-info">
+        <span id="round-display">ROUND 1/5</span>
+        <span id="timer-display">0:45</span>
+      </div>
+
+      <button id="pause-button"
+              type="button"
+              aria-label="Pause game">
+        &#10074;&#10074;
+      </button>
+    </header>
+
+    <!-- Player standings -->
+    <section id="scoreboard"
+             aria-label="Player standings">
+
+      <div class="player-score blue">
+        <span class="player-dot"></span>
+        <span>YOU</span>
+        <strong id="score-0">0</strong>
+      </div>
+
+      <div class="player-score red">
+        <span class="player-dot"></span>
+        <span>RED</span>
+        <strong id="score-1">0</strong>
+      </div>
+
+      <div class="player-score yellow">
+        <span class="player-dot"></span>
+        <span>YELLOW</span>
+        <strong id="score-2">0</strong>
+      </div>
+
+      <div class="player-score green">
+        <span class="player-dot"></span>
+        <span>GREEN</span>
+        <strong id="score-3">0</strong>
+      </div>
+
+    </section>
+
+    <!-- Arena -->
+    <section id="arena-container">
+
+      <canvas id="game-canvas"
+              aria-label="Ricochet game arena">
+        Your browser does not support HTML5 Canvas.
+      </canvas>
+
+      <div id="arena-name">THE ISLAND</div>
+
+      <div id="game-announcement"
+           role="status"
+           aria-live="polite">
+      </div>
+
+      <div id="countdown" hidden></div>
+
+    </section>
+
+    <!-- Player status -->
+    <section id="player-status">
+
+      <div class="status-item">
+        <label for="movement-meter">IMPULSE</label>
+        <progress id="movement-meter"
+                  max="100"
+                  value="100">
+        </progress>
+      </div>
+
+      <div class="status-item">
+        <label for="ammo-meter">AMMO</label>
+        <progress id="ammo-meter"
+                  max="5"
+                  value="5">
+        </progress>
+        <span id="ammo-count">5/5</span>
+      </div>
+
+    </section>
+
+    <!-- Gameplay controls -->
+    <section id="game-controls">
+
+      <button id="move-button"
+              class="control-button active"
+              type="button"
+              aria-pressed="true">
+        MOVE
+      </button>
+
+      <button id="powerup-button"
+              class="control-button"
+              type="button"
+              disabled>
+        <span id="powerup-symbol">--</span>
+        <span id="powerup-name">EMPTY</span>
+      </button>
+
+      <button id="fire-button"
+              class="control-button"
+              type="button"
+              aria-pressed="false">
+        FIRE
+      </button>
+
+    </section>
+
+    <p id="control-hint">
+      Drag to aim. Release to launch.
+    </p>
+
+    <!-- Main menu -->
+    <section id="menu-overlay" class="overlay">
+
+      <div class="menu-panel">
+
+        <p class="eyebrow">PHYSICS ARENA COMBAT</p>
+
+        <h1>RICOCHET</h1>
+
+        <p>Four players. One survivor.</p>
+
+        <button id="start-button"
+                class="primary-button"
+                type="button">
+          PLAY
+        </button>
+
+        <button id="practice-button"
+                type="button">
+          PRACTICE
+        </button>
+
+        <button id="settings-button"
+                type="button">
+          SETTINGS
+        </button>
+
+        <span class="version">PROTOTYPE 0.0.1</span>
+
+      </div>
+
+    </section>
+
+    <!-- Pause menu -->
+    <section id="pause-overlay"
+             class="overlay"
+             hidden>
+
+      <div class="menu-panel">
+
+        <h2>PAUSED</h2>
+
+        <button id="resume-button"
+                type="button">
+          RESUME
+        </button>
+
+        <button id="restart-button"
+                type="button">
+          RESTART MATCH
+        </button>
+
+        <button id="quit-button"
+                type="button">
+          MAIN MENU
+        </button>
+
+      </div>
+
+    </section>
+
+    <!-- Round and match results -->
+    <section id="results-overlay"
+             class="overlay"
+             hidden>
+
+      <div class="menu-panel">
+
+        <h2 id="results-title">ROUND COMPLETE</h2>
+
+        <div id="results-content"></div>
+
+        <button id="continue-button"
+                class="primary-button"
+                type="button">
+          CONTINUE
+        </button>
+
+      </div>
+
+    </section>
+
+    <!-- Settings -->
+    <section id="settings-overlay"
+             class="overlay"
+             hidden>
+
+      <div class="menu-panel">
+
+        <h2>SETTINGS</h2>
+
+        <label for="difficulty-select">
+          AI Difficulty
+        </label>
+
+        <select id="difficulty-select">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+
+        <label>
+          <input id="sound-toggle"
+                 type="checkbox"
+                 checked>
+          Sound effects
+        </label>
+
+        <label>
+          <input id="haptics-toggle"
+                 type="checkbox"
+                 checked>
+          Haptic feedback
+        </label>
+
+        <label>
+          <input id="trajectory-toggle"
+                 type="checkbox"
+                 checked>
+          Aiming guide
+        </label>
+
+        <button id="settings-back-button"
+                type="button">
+          BACK
+        </button>
+
+      </div>
+
+    </section>
+
+  </main>
+
+  <noscript>
+    Ricochet requires JavaScript to run.
+  </noscript>
+
+  <script type="module" src="./js/main.js"></script>
+
+</body>
+</html>
