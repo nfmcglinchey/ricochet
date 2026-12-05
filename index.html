@@ -1,266 +1,783 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
   <meta charset="UTF-8">
-  <meta name="viewport"
-        content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#14171c">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style"
-        content="black-translucent">
 
-  <title>Ricochet</title>
-  <meta name="description"
-        content="Competitive physics-based arena combat.">
+  <meta
+    name="viewport"
+    content="width=device-width,
+             initial-scale=1.0,
+             maximum-scale=1.0,
+             user-scalable=no,
+             viewport-fit=cover"
+  >
 
-  <link rel="stylesheet" href="./style.css">
+  <meta
+    name="theme-color"
+    content="#101318"
+  >
+
+  <meta
+    name="apple-mobile-web-app-capable"
+    content="yes"
+  >
+
+  <meta
+    name="apple-mobile-web-app-status-bar-style"
+    content="black-translucent"
+  >
+
+  <meta
+    name="description"
+    content="Ricochet is a competitive,
+             physics-based arena combat game."
+  >
+
+  <title>RICOCHET</title>
+
+  <link
+    rel="stylesheet"
+    href="./style.css"
+  >
+
 </head>
 
 <body>
+
   <main id="app">
 
-    <!-- Match header -->
-    <header id="game-header">
-      <div class="brand">RICOCHET</div>
+    <!-- ======================================
+         GAME HEADER
+         ====================================== -->
 
-      <div class="match-info">
-        <span id="round-display">ROUND 1/5</span>
-        <span id="timer-display">0:45</span>
+    <header id="game-header">
+
+      <div class="header-section">
+
+        <span
+          id="round-display"
+          class="round-display"
+        >
+          ROUND 1 / 5
+        </span>
+
       </div>
 
-      <button id="pause-button"
-              type="button"
-              aria-label="Pause game">
-        &#10074;&#10074;
-      </button>
+      <div class="header-section timer-section">
+
+        <span
+          id="timer-display"
+          class="timer-display"
+        >
+          0:45
+        </span>
+
+      </div>
+
+      <div class="header-section header-actions">
+
+        <button
+          id="pause-button"
+          class="icon-button"
+          type="button"
+          aria-label="Pause game"
+        >
+
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            aria-hidden="true"
+          >
+
+            <rect
+              x="6"
+              y="4"
+              width="4"
+              height="16"
+              rx="1"
+              fill="currentColor"
+            />
+
+            <rect
+              x="14"
+              y="4"
+              width="4"
+              height="16"
+              rx="1"
+              fill="currentColor"
+            />
+
+          </svg>
+
+        </button>
+
+      </div>
+
     </header>
 
-    <!-- Player standings -->
-    <section id="scoreboard"
-             aria-label="Player standings">
+    <!-- ======================================
+         COMPETITION SCOREBOARD
+         ====================================== -->
+
+    <section
+      id="scoreboard"
+      aria-label="Competition scores"
+    >
 
       <div class="player-score blue">
-        <span class="player-dot"></span>
-        <span>YOU</span>
-        <strong id="score-0">0</strong>
+
+        <span class="score-name">
+          YOU
+        </span>
+
+        <span
+          id="score-0"
+          class="score-value"
+        >
+          0
+        </span>
+
       </div>
 
       <div class="player-score red">
-        <span class="player-dot"></span>
-        <span>RED</span>
-        <strong id="score-1">0</strong>
+
+        <span class="score-name">
+          RED
+        </span>
+
+        <span
+          id="score-1"
+          class="score-value"
+        >
+          0
+        </span>
+
       </div>
 
       <div class="player-score yellow">
-        <span class="player-dot"></span>
-        <span>YELLOW</span>
-        <strong id="score-2">0</strong>
+
+        <span class="score-name">
+          YELLOW
+        </span>
+
+        <span
+          id="score-2"
+          class="score-value"
+        >
+          0
+        </span>
+
       </div>
 
       <div class="player-score green">
-        <span class="player-dot"></span>
-        <span>GREEN</span>
-        <strong id="score-3">0</strong>
+
+        <span class="score-name">
+          GREEN
+        </span>
+
+        <span
+          id="score-3"
+          class="score-value"
+        >
+          0
+        </span>
+
       </div>
 
     </section>
 
-    <!-- Arena -->
-    <section id="arena-container">
+    <!-- ======================================
+         ARENA
+         ====================================== -->
 
-      <canvas id="game-canvas"
-              aria-label="Ricochet game arena">
-        Your browser does not support HTML5 Canvas.
+    <section
+      id="arena-container"
+      aria-label="Combat arena"
+    >
+
+      <canvas
+        id="game-canvas"
+        aria-label="Ricochet combat arena"
+      >
+
+        Your browser does not support
+        HTML5 canvas.
+
       </canvas>
 
-      <div id="arena-name">THE ISLAND</div>
-
-      <div id="game-announcement"
-           role="status"
-           aria-live="polite">
+      <div
+        id="arena-name"
+        class="arena-name"
+      >
+        THE ISLAND
       </div>
 
-      <div id="countdown" hidden></div>
+      <div
+        id="game-announcement"
+        class="game-announcement"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+
+      <div
+        id="countdown"
+        class="countdown"
+        hidden
+      ></div>
 
     </section>
 
-    <!-- Player status -->
-    <section id="player-status">
+    <!-- ======================================
+         PLAYER RESOURCES
+         ====================================== -->
 
-      <div class="status-item">
-        <label for="movement-meter">IMPULSE</label>
-        <progress id="movement-meter"
-                  max="100"
-                  value="100">
-        </progress>
-      </div>
+    <section
+      id="player-status"
+      class="player-status"
+      aria-label="Player resources"
+    >
 
-      <div class="status-item">
-        <label for="ammo-meter">AMMO</label>
-        <progress id="ammo-meter"
-                  max="5"
-                  value="5">
-        </progress>
-        <span id="ammo-count">5/5</span>
+      <div class="resource-grid">
+
+        <div class="resource movement-resource">
+
+          <div class="resource-heading">
+
+            <span class="resource-label">
+              MOVEMENT
+            </span>
+
+            <span
+              id="movement-status"
+              class="resource-value"
+            >
+              READY
+            </span>
+
+          </div>
+
+          <progress
+            id="movement-meter"
+            class="resource-meter movement-meter"
+            max="100"
+            value="100"
+            aria-label="Movement charge"
+          ></progress>
+
+        </div>
+
+        <div class="resource ammo-resource">
+
+          <div class="resource-heading">
+
+            <span class="resource-label">
+              AMMO
+            </span>
+
+            <span
+              id="ammo-count"
+              class="resource-value"
+            >
+              5/5
+            </span>
+
+          </div>
+
+          <progress
+            id="ammo-meter"
+            class="resource-meter ammo-meter"
+            max="5"
+            value="5"
+            aria-label="Available ammunition"
+          ></progress>
+
+        </div>
+
       </div>
 
     </section>
 
-    <!-- Gameplay controls -->
-    <section id="game-controls">
+    <!-- ======================================
+         DIRECT COMBAT CONTROLS
+         ====================================== -->
 
-      <button id="move-button"
-              class="control-button active"
-              type="button"
-              aria-pressed="true">
+    <section
+      id="game-controls"
+      class="game-controls"
+      aria-label="Combat controls"
+    >
+
+      <!--
+        Compatibility element.
+
+        Retained temporarily so the existing
+        main.js does not fail before the
+        interface integration update.
+
+        Movement is always enabled.
+      -->
+
+      <button
+        id="move-button"
+        class="control-button active"
+        type="button"
+        aria-pressed="true"
+        hidden
+      >
         MOVE
       </button>
 
-      <button id="powerup-button"
-              class="control-button"
-              type="button"
-              disabled>
-        <span id="powerup-symbol">--</span>
-        <span id="powerup-name">EMPTY</span>
+      <!-- Power-up activation -->
+
+      <button
+        id="powerup-button"
+        class="control-button powerup-button"
+        type="button"
+        aria-label="Activate power-up"
+        disabled
+      >
+
+        <span
+          id="powerup-symbol"
+          class="control-symbol powerup-symbol"
+          aria-hidden="true"
+        >
+          —
+        </span>
+
+        <span
+          id="powerup-name"
+          class="control-label"
+        >
+          POWER-UP
+        </span>
+
       </button>
 
-      <button id="fire-button"
-              class="control-button"
-              type="button"
-              aria-pressed="false">
-        FIRE
+      <!-- Immediate directional firing -->
+
+      <button
+        id="fire-button"
+        class="control-button fire-button"
+        type="button"
+        aria-label="Fire forward"
+      >
+
+        <svg
+          class="control-icon"
+          viewBox="0 0 32 32"
+          width="28"
+          height="28"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+
+          <circle
+            cx="16"
+            cy="16"
+            r="10"
+          />
+
+          <path
+            d="M16 2 V10
+               M16 22 V30
+               M2 16 H10
+               M22 16 H30"
+          />
+
+          <circle
+            cx="16"
+            cy="16"
+            r="1.5"
+            fill="currentColor"
+            stroke="none"
+          />
+
+        </svg>
+
+        <span class="control-label">
+          FIRE
+        </span>
+
       </button>
 
     </section>
 
-    <p id="control-hint">
-      Drag to aim. Release to launch.
+    <p
+      id="control-hint"
+      class="control-hint"
+    >
+      Drag to move and aim. Tap FIRE to shoot.
     </p>
 
-    <!-- Main menu -->
-    <section id="menu-overlay" class="overlay">
+    <!-- ======================================
+         MAIN MENU
+         ====================================== -->
 
-      <div class="menu-panel">
+    <section
+      id="menu-overlay"
+      class="overlay menu-overlay"
+      aria-label="Main menu"
+    >
 
-        <p class="eyebrow">PHYSICS ARENA COMBAT</p>
+      <div class="overlay-content menu-content">
 
-        <h1>RICOCHET</h1>
+        <div class="game-brand">
 
-        <p>Four players. One survivor.</p>
+          <div
+            class="brand-mark"
+            aria-hidden="true"
+          >
 
-        <button id="start-button"
-                class="primary-button"
-                type="button">
-          PLAY
-        </button>
+            <svg
+              viewBox="0 0 100 100"
+              width="86"
+              height="86"
+              fill="none"
+            >
 
-        <button id="practice-button"
-                type="button">
-          PRACTICE
-        </button>
+              <path
+                d="M20 80 L20 20 L80 20"
+                stroke="#929ca8"
+                stroke-width="4"
+                stroke-linecap="square"
+              />
 
-        <button id="settings-button"
-                type="button">
+              <path
+                d="M31 68 L65 34"
+                stroke="#4b9fe8"
+                stroke-width="3"
+                stroke-dasharray="5 6"
+              />
+
+              <circle
+                cx="70"
+                cy="29"
+                r="9"
+                fill="#4b9fe8"
+              />
+
+              <path
+                d="M67 25 L74 29 L67 33"
+                stroke="#101318"
+                stroke-width="2"
+                stroke-linejoin="round"
+              />
+
+            </svg>
+
+          </div>
+
+          <h1 class="game-title">
+            RICOCHET
+          </h1>
+
+          <p class="game-tagline">
+            AIM. STRIKE. SURVIVE.
+          </p>
+
+        </div>
+
+        <div class="menu-actions">
+
+          <button
+            id="start-button"
+            class="menu-button primary-button"
+            type="button"
+          >
+            START COMPETITION
+          </button>
+
+          <button
+            id="practice-button"
+            class="menu-button secondary-button"
+            type="button"
+          >
+            PRACTICE
+          </button>
+
+          <button
+            id="settings-button"
+            class="menu-button secondary-button"
+            type="button"
+          >
+            SETTINGS
+          </button>
+
+        </div>
+
+        <div class="menu-description">
+
+          <p>
+            Four competitors. Five rounds.
+          </p>
+
+          <p>
+            Knock your opponents off the arena.
+          </p>
+
+          <p>
+            Highest total score wins.
+          </p>
+
+        </div>
+
+        <span class="version-label">
+          PROTOTYPE 0.0.2
+        </span>
+
+      </div>
+
+    </section>
+
+    <!-- ======================================
+         PAUSE MENU
+         ====================================== -->
+
+    <section
+      id="pause-overlay"
+      class="overlay pause-overlay"
+      aria-label="Pause menu"
+      hidden
+    >
+
+      <div class="overlay-content">
+
+        <h2 class="overlay-title">
+          PAUSED
+        </h2>
+
+        <p class="overlay-description">
+          Competition suspended.
+        </p>
+
+        <div class="menu-actions">
+
+          <button
+            id="resume-button"
+            class="menu-button primary-button"
+            type="button"
+          >
+            RESUME
+          </button>
+
+          <button
+            id="restart-button"
+            class="menu-button secondary-button"
+            type="button"
+          >
+            RESTART COMPETITION
+          </button>
+
+          <button
+            id="quit-button"
+            class="menu-button secondary-button"
+            type="button"
+          >
+            MAIN MENU
+          </button>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- ======================================
+         COMPETITION RESULTS
+         ====================================== -->
+
+    <section
+      id="results-overlay"
+      class="overlay results-overlay"
+      aria-label="Competition results"
+      hidden
+    >
+
+      <div class="overlay-content results-panel">
+
+        <h2
+          id="results-title"
+          class="overlay-title"
+        >
+          COMPETITION COMPLETE
+        </h2>
+
+        <div
+          id="results-content"
+          class="results-content"
+          aria-live="polite"
+        ></div>
+
+        <div class="menu-actions">
+
+          <button
+            id="continue-button"
+            class="menu-button primary-button"
+            type="button"
+          >
+            CONTINUE
+          </button>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- ======================================
+         SETTINGS
+         ====================================== -->
+
+    <section
+      id="settings-overlay"
+      class="overlay settings-overlay"
+      aria-label="Game settings"
+      hidden
+    >
+
+      <div class="overlay-content settings-panel">
+
+        <h2 class="overlay-title">
           SETTINGS
-        </button>
+        </h2>
 
-        <span class="version">PROTOTYPE 0.0.1</span>
+        <div class="settings-list">
 
-      </div>
+          <div class="setting-row">
 
-    </section>
+            <label for="difficulty-select">
+              Difficulty
+            </label>
 
-    <!-- Pause menu -->
-    <section id="pause-overlay"
-             class="overlay"
-             hidden>
+            <select
+              id="difficulty-select"
+              class="setting-select"
+            >
 
-      <div class="menu-panel">
+              <option value="easy">
+                Easy
+              </option>
 
-        <h2>PAUSED</h2>
+              <option
+                value="normal"
+                selected
+              >
+                Normal
+              </option>
 
-        <button id="resume-button"
-                type="button">
-          RESUME
-        </button>
+              <option value="hard">
+                Hard
+              </option>
 
-        <button id="restart-button"
-                type="button">
-          RESTART MATCH
-        </button>
+            </select>
 
-        <button id="quit-button"
-                type="button">
-          MAIN MENU
-        </button>
+          </div>
 
-      </div>
+          <div class="setting-row">
 
-    </section>
+            <label for="sound-toggle">
+              Sound effects
+            </label>
 
-    <!-- Round and match results -->
-    <section id="results-overlay"
-             class="overlay"
-             hidden>
+            <input
+              id="sound-toggle"
+              class="setting-toggle"
+              type="checkbox"
+              checked
+            >
 
-      <div class="menu-panel">
+          </div>
 
-        <h2 id="results-title">ROUND COMPLETE</h2>
+          <div class="setting-row">
 
-        <div id="results-content"></div>
+            <label for="haptics-toggle">
+              Haptic feedback
+            </label>
 
-        <button id="continue-button"
-                class="primary-button"
-                type="button">
-          CONTINUE
-        </button>
+            <input
+              id="haptics-toggle"
+              class="setting-toggle"
+              type="checkbox"
+              checked
+            >
 
-      </div>
+          </div>
 
-    </section>
+          <div class="setting-row">
 
-    <!-- Settings -->
-    <section id="settings-overlay"
-             class="overlay"
-             hidden>
+            <label for="trajectory-toggle">
+              Movement preview
+            </label>
 
-      <div class="menu-panel">
+            <input
+              id="trajectory-toggle"
+              class="setting-toggle"
+              type="checkbox"
+              checked
+            >
 
-        <h2>SETTINGS</h2>
+          </div>
 
-        <label for="difficulty-select">
-          AI Difficulty
-        </label>
+        </div>
 
-        <select id="difficulty-select">
-          <option value="easy">Easy</option>
-          <option value="normal" selected>Normal</option>
-          <option value="hard">Hard</option>
-        </select>
+        <div class="settings-help">
 
-        <label>
-          <input id="sound-toggle"
-                 type="checkbox"
-                 checked>
-          Sound effects
-        </label>
+          <h3>
+            HOW TO PLAY
+          </h3>
 
-        <label>
-          <input id="haptics-toggle"
-                 type="checkbox"
-                 checked>
-          Haptic feedback
-        </label>
+          <p>
+            <strong>Move:</strong>
+            Pull back anywhere in the arena
+            and release to launch.
+          </p>
 
-        <label>
-          <input id="trajectory-toggle"
-                 type="checkbox"
-                 checked>
-          Aiming guide
-        </label>
+          <p>
+            <strong>Aim:</strong>
+            Drag to change your facing direction,
+            even while movement is recharging.
+          </p>
 
-        <button id="settings-back-button"
-                type="button">
+          <p>
+            <strong>Fire:</strong>
+            Tap FIRE to shoot in the direction
+            your ball is facing.
+          </p>
+
+          <p>
+            <strong>Survive:</strong>
+            Your own movement is protected
+            at the edge. Opponents can still
+            knock you off.
+          </p>
+
+          <p>
+            <strong>Power-ups:</strong>
+            Collect the contested capsule
+            and activate it using POWER-UP.
+          </p>
+
+          <p>
+            <strong>Sudden death:</strong>
+            The arena shrinks when time expires.
+            Stay on the remaining platform.
+          </p>
+
+        </div>
+
+        <button
+          id="settings-back-button"
+          class="menu-button primary-button"
+          type="button"
+        >
           BACK
         </button>
 
@@ -271,10 +788,21 @@
   </main>
 
   <noscript>
-    Ricochet requires JavaScript to run.
+
+    <div class="noscript-message">
+
+      RICOCHET requires JavaScript.
+      Enable JavaScript to play.
+
+    </div>
+
   </noscript>
 
-  <script type="module" src="./js/main.js"></script>
+  <script
+    type="module"
+    src="./js/main.js"
+  ></script>
 
 </body>
+
 </html>
