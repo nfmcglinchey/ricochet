@@ -1,11 +1,7 @@
 /**
  * RICOCHET
- * Artificial Intelligence
- * Version: 0.0.2
- *
- * Tactical movement, directional combat,
- * edge recovery, opponent targeting,
- * power-up competition and difficulty.
+ * Adaptive Computer Opponents
+ * Version: 0.0.3
  */
 
 import { CONFIG } from "./config.js";
@@ -14,12 +10,11 @@ import {
   clamp,
   normalize,
   distance,
-  magnitude,
   rotateVector,
-  launchPlayer,
+  setMovementInput,
+  clearMovementInput,
   setPlayerFacing,
-  getPlayerFacing,
-  fireForward
+  fireProjectile
 } from "./physics.js";
 
 import {
@@ -29,476 +24,374 @@ import {
 } from "./arenas.js";
 
 const A = CONFIG.ai;
-const P = CONFIG.player;
+const M = CONFIG.movement;
 const B = CONFIG.projectile;
-const W = CONFIG.world;
-const C = CONFIG.powerups;
+const P = CONFIG.powerups;
 
 const TAU = Math.PI * 2;
 const EPSILON = 0.000001;
 
-// --------------------------------------------------
-// Opponent personalities
-// --------------------------------------------------
+// ==========================================
+// OPPONENT PERSONALITIES
+// ==========================================
 
-export const PERSONALITIES = Object.freeze({
-
+export const PERSONALITIES = {
   aggressive: {
-
-    aggression: 1.25,
+    aggression: 1.35,
     caution: 0.85,
-    shooting: 0.90,
-    powerupInterest: 0.85
-
+    shooting: 1.15,
+    powerupInterest: 0.85,
+    bankShotInterest: 0.75,
+    preferredDistance: 0.75
   },
 
   tactical: {
-
-    aggression: 0.90,
-    caution: 1.20,
-    shooting: 1.30,
-    powerupInterest: 1.00
-
+    aggression: 1.0,
+    caution: 1.25,
+    shooting: 1.25,
+    powerupInterest: 1.0,
+    bankShotInterest: 1.4,
+    preferredDistance: 1.2
   },
 
   opportunistic: {
-
-    aggression: 1.00,
-    caution: 1.00,
-    shooting: 1.00,
-    powerupInterest: 1.40
-
+    aggression: 1.1,
+    caution: 1.1,
+    shooting: 1.0,
+    powerupInterest: 1.5,
+    bankShotInterest: 1.0,
+    preferredDistance: 1.0
   }
+};
 
-});
+const PERSONALITY_ORDER = [
+  "aggressive",
+  "tactical",
+  "opportunistic"
+];
 
-const TACTICS = Object.freeze({
+const DIFFICULTY_DEFAULTS = {
+  easy: {
+    reactionInterval: 0.65,
+    aimError: 0.22,
+    aggression: 0.55,
+    movementStrength: 0.78,
+    dodgeProbability: 0.4,
+    bankShotProbability: 0.15
+  },
 
-  movementDirections: 16,
+  normal: {
+    reactionInterval: 0.32,
+    aimError: 0.09,
+    aggression: 0.8,
+    movementStrength: 0.94,
+    dodgeProbability: 0.75,
+    bankShotProbability: 0.55
+  },
 
-  movementStrengths: [
-    0.25,
-    0.50,
-    0.75,
-    1.00
-  ],
-
-  predictionStep: 0.025,
-
-  minimumPredictionTime: 0.8,
-
-  recoveryDistance: 65,
-
-  criticalEdgeDistance: 22,
-
-  targetMemoryDuration: 1.2,
-
-  minimumAimTime: 0.08,
-
-  maximumAimTime: 0.30,
-
-  safeExternalSpeed: 12
-
-});
-
-// --------------------------------------------------
-// Geometry utilities
-// --------------------------------------------------
-
-function clearance(arena, x, y) {
-
-  if (!isOnPlatform(arena, x, y)) {
-
-    return -1;
+  hard: {
+    reactionInterval: 0.16,
+    aimError: 0.035,
+    aggression: 1.0,
+    movementStrength: 1.0,
+    dodgeProbability: 0.95,
+    bankShotProbability: 0.85
   }
+};
 
-  return distanceToEdge(
-    arena,
-    x,
-    y
+// ==========================================
+// GENERAL UTILITIES
+// ==========================================
+
+function randomBetween(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function dot(ax, ay, bx, by) {
+  return ax * bx + ay * by;
+}
+
+function cross(ax, ay, bx, by) {
+  return ax * by - ay * bx;
+}
+
+function length(x, y) {
+  return Math.hypot(x, y);
+}
+
+function getDifficulty(name) {
+  const valid = DIFFICULTY_DEFAULTS[name]
+    ? name
+    : "normal";
+
+  return {
+    ...DIFFICULTY_DEFAULTS[valid],
+    ...(A.difficulties?.[valid] ?? {})
+  };
+}
+
+function getPlayer(world, id) {
+  return world.players.find(
+    player => player.id === id
   );
 }
 
-function barrierClearance(arena, x, y) {
+function getOpponents(world, player) {
+  return world.players.filter(
+    other =>
+      other.alive &&
+      other.id !== player.id
+  );
+}
 
+function clearance(arena, x, y) {
+  if (!isOnPlatform(arena, x, y)) {
+    return -1;
+  }
+
+  return distanceToEdge(arena, x, y);
+}
+
+function barrierClearance(arena, x, y) {
   let minimum = Infinity;
 
   for (const wall of arena.barriers) {
-
-    const point = closestPointOnSegment(
-
+    const closest = closestPointOnSegment(
       x,
       y,
-
       wall.x1,
       wall.y1,
-
       wall.x2,
       wall.y2
-
     );
-
-    const gap = Math.hypot(
-
-      x - point.x,
-
-      y - point.y
-
-    ) - wall.thickness / 2;
 
     minimum = Math.min(
       minimum,
-      gap
+
+      Math.hypot(
+        x - closest.x,
+        y - closest.y
+      ) - wall.thickness / 2
     );
   }
 
   return minimum;
 }
 
+function positionIsSafe(
+  arena,
+  x,
+  y,
+  radius = 0
+) {
+  return (
+    isOnPlatform(arena, x, y) &&
+    clearance(arena, x, y) >= radius &&
+    barrierClearance(arena, x, y) >= radius
+  );
+}
+
+// ==========================================
+// LINE OF SIGHT
+// ==========================================
+
 function pathIsClear(
   arena,
-  startX,
-  startY,
-  endX,
-  endY,
+  start,
+  end,
   radius = 0,
+  ignoredWall = null,
   requirePlatform = true
 ) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
 
-  const length = Math.hypot(
-
-    endX - startX,
-
-    endY - startY
-
-  );
+  const total = Math.hypot(dx, dy);
 
   const steps = Math.max(
-
     1,
-
-    Math.ceil(length / 6)
-
+    Math.ceil(total / 5)
   );
 
   for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
 
-    const progress = i / steps;
-
-    const x =
-
-      startX +
-
-      (endX - startX) * progress;
-
-    const y =
-
-      startY +
-
-      (endY - startY) * progress;
+    const x = start.x + dx * t;
+    const y = start.y + dy * t;
 
     if (
-
       requirePlatform &&
-
       !isOnPlatform(arena, x, y)
-
     ) {
-
       return false;
     }
 
-    if (
+    for (const wall of arena.barriers) {
+      if (wall === ignoredWall) {
+        continue;
+      }
 
-      barrierClearance(arena, x, y) <
+      const closest = closestPointOnSegment(
+        x,
+        y,
+        wall.x1,
+        wall.y1,
+        wall.x2,
+        wall.y2
+      );
 
-      radius
-
-    ) {
-
-      return false;
+      if (
+        Math.hypot(
+          x - closest.x,
+          y - closest.y
+        ) <
+        radius + wall.thickness / 2
+      ) {
+        return false;
+      }
     }
   }
 
   return true;
 }
 
-// --------------------------------------------------
-// Find direction toward safer terrain
-// --------------------------------------------------
-
-function findInwardDirection(
-  arena,
-  player
-) {
-
-  let bestDirection = null;
-
-  let bestScore = -Infinity;
-
-  const probeDistances = [
-    15,
-    35,
-    60
-  ];
-
-  for (let i = 0; i < 16; i++) {
-
-    const angle = i * TAU / 16;
-
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-
-    let score = 0;
-
-    for (const probe of probeDistances) {
-
-      const x = player.x + dx * probe;
-      const y = player.y + dy * probe;
-
-      const edge = clearance(
-        arena,
-        x,
-        y
-      );
-
-      if (edge < 0) {
-
-        score -= 100;
-
-      } else {
-
-        score += edge;
-      }
-
-      if (
-
-        barrierClearance(arena, x, y) <
-
-        player.radius
-
-      ) {
-
-        score -= 80;
-      }
-    }
-
-    if (score > bestScore) {
-
-      bestScore = score;
-
-      bestDirection = {
-
-        x: dx,
-
-        y: dy
-
-      };
-    }
-  }
-
-  return bestDirection ?? normalize(
-
-    W.centerX - player.x,
-
-    W.centerY - player.y
-
-  );
-}
-
-// --------------------------------------------------
-// Motion prediction
-// --------------------------------------------------
+// ==========================================
+// MOVEMENT PREDICTION
+// ==========================================
 
 function predictMotion(
-  arena,
+  world,
   player,
-  directionX = 0,
-  directionY = 0,
-  strength = 0,
-  horizon = TACTICS.minimumPredictionTime
+  direction,
+  strength,
+  horizon = A.predictionHorizon ?? 0.45
 ) {
-
   let x = player.x;
   let y = player.y;
 
-  let vx = player.vx;
-  let vy = player.vy;
+  let driveVX = player.driveVX ?? player.vx;
+  let driveVY = player.driveVY ?? player.vy;
 
-  let externalVX =
-    player.externalVX ?? 0;
+  let externalVX = player.externalVX ?? 0;
+  let externalVY = player.externalVY ?? 0;
 
-  let externalVY =
-    player.externalVY ?? 0;
-
-  const impulse =
-
-    P.impulseStrength *
-
-    strength /
-
-    Math.max(player.mass, EPSILON);
-
-  vx += directionX * impulse;
-  vy += directionY * impulse;
-
-  const speed = magnitude(vx, vy);
-
-  if (speed > P.maxSpeed) {
-
-    const scale = P.maxSpeed / speed;
-
-    vx *= scale;
-    vy *= scale;
-
-    externalVX *= scale;
-    externalVY *= scale;
-  }
-
-  let minimumClearance = clearance(
-    arena,
-    x,
-    y
-  );
-
-  let blocked = false;
-
-  let edgeStopped = false;
-
-  let safe = true;
-
-  const friction =
-
-    P.friction *
-
-    (arena.frictionMultiplier ?? 1);
+  const dt = 0.05;
 
   const steps = Math.max(
-
     1,
-
-    Math.ceil(
-
-      horizon /
-
-      TACTICS.predictionStep
-
-    )
-
+    Math.ceil(horizon / dt)
   );
 
-  const dt = horizon / steps;
+  const active =
+    strength >= M.minimumInput;
 
-  const damping = Math.exp(
-    -friction * dt
-  );
+  let acceleration = M.acceleration;
+  let maximumSpeed = M.maximumDriveSpeed;
 
-  for (let i = 0; i < steps; i++) {
+  if (player.activePowerup === "turbo") {
+    acceleration *=
+      P.types.turbo.accelerationMultiplier ?? 1;
 
-    vx *= damping;
-    vy *= damping;
+    maximumSpeed *=
+      P.types.turbo.speedMultiplier ?? 1;
+  }
 
-    externalVX *= damping;
-    externalVY *= damping;
+  const friction = active
+    ? M.activeFriction
+    : M.coastFriction;
 
-    const nextX = x + vx * dt;
-    const nextY = y + vy * dt;
+  const driveDamping =
+    Math.exp(-friction * dt);
 
-    const edge = clearance(
-
-      arena,
-
-      nextX,
-
-      nextY
-
+  const impactDamping =
+    Math.exp(
+      -M.impactFriction *
+      (world.arena.frictionMultiplier ?? 1) *
+      dt
     );
 
-    if (edge < player.radius * 0.35) {
+  const response = Math.pow(
+    strength,
+    M.responseExponent
+  );
 
-      const inward = findInwardDirection(
+  let minimumClearance = Infinity;
+  let blocked = false;
 
-        arena,
+  for (let i = 0; i < steps; i++) {
+    driveVX *= driveDamping;
+    driveVY *= driveDamping;
 
-        { ...player, x, y }
+    externalVX *= impactDamping;
+    externalVY *= impactDamping;
 
-      );
+    let effectiveAcceleration = acceleration;
 
-      const externalOutward = -(
+    if (
+      (player.impactRecovery ?? 0) >
+      i * dt
+    ) {
+      effectiveAcceleration *=
+        M.impactControlReduction;
+    }
 
-        externalVX * inward.x +
+    if (active) {
+      driveVX +=
+        direction.x *
+        effectiveAcceleration *
+        response *
+        dt;
 
-        externalVY * inward.y
+      driveVY +=
+        direction.y *
+        effectiveAcceleration *
+        response *
+        dt;
+    }
 
-      );
+    const speed = Math.hypot(
+      driveVX,
+      driveVY
+    );
 
-      const totalOutward = -(
+    if (speed > maximumSpeed) {
+      const ratio = maximumSpeed / speed;
 
-        vx * inward.x +
+      driveVX *= ratio;
+      driveVY *= ratio;
+    }
 
-        vy * inward.y
+    const nextX =
+      x + (driveVX + externalVX) * dt;
 
-      );
+    const nextY =
+      y + (driveVY + externalVY) * dt;
 
-      if (
-
-        externalOutward >=
-
-          TACTICS.safeExternalSpeed &&
-
-        totalOutward > 0
-
-      ) {
-
-        if (edge < 0) {
-
-          safe = false;
-
-          minimumClearance = -1;
-
-          x = nextX;
-          y = nextY;
-
-          break;
-        }
-
-      } else {
-
-        edgeStopped = true;
-
-        const projection =
-
-          vx * inward.x +
-
-          vy * inward.y;
-
-        if (projection < 0) {
-
-          vx -= projection * inward.x;
-
-          vy -= projection * inward.y;
-        }
-
-        break;
-      }
+    if (
+      !isOnPlatform(
+        world.arena,
+        nextX,
+        nextY
+      )
+    ) {
+      return {
+        x: nextX,
+        y: nextY,
+        safe: false,
+        blocked,
+        minimumClearance: -1,
+        finalClearance: -1
+      };
     }
 
     if (
-
       barrierClearance(
-
-        arena,
-
+        world.arena,
         nextX,
-
         nextY
-
       ) < player.radius
-
     ) {
-
       blocked = true;
-
       break;
     }
 
@@ -506,326 +399,628 @@ function predictMotion(
     y = nextY;
 
     minimumClearance = Math.min(
-
       minimumClearance,
-
-      edge
-
+      clearance(world.arena, x, y)
     );
   }
 
-  return {
+  const finalClearance =
+    clearance(world.arena, x, y);
 
+  return {
     x,
     y,
 
-    vx,
-    vy,
+    vx: driveVX + externalVX,
+    vy: driveVY + externalVY,
 
-    safe,
-
+    safe: finalClearance >= 0,
     blocked,
 
-    edgeStopped,
+    minimumClearance: Math.min(
+      minimumClearance,
+      finalClearance
+    ),
 
-    minimumClearance,
-
-    finalClearance: clearance(
-
-      arena,
-
-      x,
-
-      y
-
-    )
-
+    finalClearance
   };
 }
 
-// --------------------------------------------------
-// Select a safe recovery position
-// --------------------------------------------------
+// ==========================================
+// COLLAPSING FLOOR AWARENESS
+// ==========================================
+
+function getTileRisk(arena, x, y) {
+  if (!arena.tiles?.length) {
+    return 0;
+  }
+
+  let risk = 0;
+
+  for (const tile of arena.tiles) {
+    if (
+      x < tile.x ||
+      x > tile.x + tile.width ||
+      y < tile.y ||
+      y > tile.y + tile.height
+    ) {
+      continue;
+    }
+
+    if (tile.collapsed) {
+      return 1000;
+    }
+
+    if (tile.warning) {
+      risk = Math.max(risk, 180);
+    }
+  }
+
+  return risk;
+}
+
+function getDesiredClearance(world, player) {
+  const normal =
+    A.edgeAvoidanceDistance ?? 50;
+
+  if (!world.arena.contracting) {
+    return Math.max(
+      player.radius + 8,
+      normal
+    );
+  }
+
+  const scale =
+    world.arena.scale ?? 1;
+
+  return Math.max(
+    player.radius * 0.5,
+    normal * scale
+  );
+}
+
+// ==========================================
+// PROJECTILE THREAT DETECTION
+// ==========================================
+
+function getProjectileThreat(
+  world,
+  player,
+  projectile,
+  horizon = 0.4
+) {
+  if (!projectile.alive) {
+    return null;
+  }
+
+  if (
+    projectile.ownerId === player.id &&
+    !B.selfRicochetDamage
+  ) {
+    return null;
+  }
+
+  const dx = projectile.x - player.x;
+  const dy = projectile.y - player.y;
+
+  const vx =
+    projectile.vx - player.vx;
+
+  const vy =
+    projectile.vy - player.vy;
+
+  const speedSquared =
+    vx * vx + vy * vy;
+
+  if (speedSquared < EPSILON) {
+    return null;
+  }
+
+  const time =
+    -(dx * vx + dy * vy) /
+    speedSquared;
+
+  if (
+    time < 0 ||
+    time > horizon
+  ) {
+    return null;
+  }
+
+  const missDistance = Math.hypot(
+    dx + vx * time,
+    dy + vy * time
+  );
+
+  const dangerRadius =
+    player.radius +
+    projectile.radius +
+    14;
+
+  if (missDistance > dangerRadius) {
+    return null;
+  }
+
+  return {
+    projectile,
+    time,
+    missDistance,
+
+    urgency:
+      (1 - time / horizon) *
+      (1 - missDistance / dangerRadius)
+  };
+}
+
+function findIncomingThreat(world, player) {
+  let best = null;
+
+  for (const projectile of world.projectiles) {
+    const threat = getProjectileThreat(
+      world,
+      player,
+      projectile
+    );
+
+    if (
+      threat &&
+      (
+        !best ||
+        threat.urgency > best.urgency
+      )
+    ) {
+      best = threat;
+    }
+  }
+
+  return best;
+}
+
+function projectileRisk(world, player, prediction) {
+  let risk = 0;
+
+  const horizon =
+    A.predictionHorizon ?? 0.45;
+
+  for (const projectile of world.projectiles) {
+    if (
+      !projectile.alive ||
+      (
+        projectile.ownerId === player.id &&
+        !B.selfRicochetDamage
+      )
+    ) {
+      continue;
+    }
+
+    const dx = prediction.x - player.x;
+    const dy = prediction.y - player.y;
+
+    const relativeX =
+      projectile.x - player.x;
+
+    const relativeY =
+      projectile.y - player.y;
+
+    const relativeVX =
+      projectile.vx - dx / horizon;
+
+    const relativeVY =
+      projectile.vy - dy / horizon;
+
+    const speedSquared =
+      relativeVX * relativeVX +
+      relativeVY * relativeVY;
+
+    if (speedSquared < EPSILON) {
+      continue;
+    }
+
+    const time = clamp(
+      -(
+        relativeX * relativeVX +
+        relativeY * relativeVY
+      ) / speedSquared,
+
+      0,
+      horizon
+    );
+
+    const separation = Math.hypot(
+      relativeX + relativeVX * time,
+      relativeY + relativeVY * time
+    );
+
+    const safeDistance =
+      player.radius +
+      projectile.radius +
+      18;
+
+    if (separation < safeDistance) {
+      risk +=
+        100 *
+        (1 - separation / safeDistance);
+    }
+  }
+
+  return risk;
+}
+
+// ==========================================
+// TARGET SELECTION
+// ==========================================
+
+function scoreTarget(
+  world,
+  player,
+  target,
+  personality
+) {
+  const separation =
+    distance(player, target);
+
+  let score =
+    100 -
+    separation * 0.14;
+
+  score +=
+    (target.instability ?? 0) *
+    (A.targetInstabilityWeight ?? 0.35);
+
+  const edgeDistance =
+    clearance(
+      world.arena,
+      target.x,
+      target.y
+    );
+
+  score +=
+    Math.max(
+      0,
+      70 - edgeDistance
+    ) * 0.7;
+
+  if (
+    CONFIG.antiCamping.enabled &&
+    CONFIG.antiCamping.prioritizeStationaryTargets
+  ) {
+    const stationary =
+      target.stationaryTime ?? 0;
+
+    const warningTime =
+      CONFIG.antiCamping.stationaryWarningTime;
+
+    score +=
+      Math.min(
+        2,
+        stationary /
+        Math.max(0.1, warningTime)
+      ) *
+      CONFIG.antiCamping.stationaryTargetBonus;
+  }
+
+  if (
+    pathIsClear(
+      world.arena,
+      player,
+      target,
+      B.radius
+    )
+  ) {
+    score += 24;
+  }
+
+  if (target.protection > 0) {
+    score -= 90;
+  }
+
+  if (target.shieldHits > 0) {
+    score -= 25;
+  }
+
+  if (target.ammo === 0) {
+    score += 12;
+  }
+
+  if (
+    target.activePowerup === "heavyweight"
+  ) {
+    score -= 15;
+  }
+
+  return score * personality.aggression;
+}
+
+function selectTarget(
+  world,
+  player,
+  personality,
+  previousTargetId
+) {
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (
+    const target of getOpponents(world, player)
+  ) {
+    let score = scoreTarget(
+      world,
+      player,
+      target,
+      personality
+    );
+
+    // Prevent constant target switching.
+
+    if (target.id === previousTargetId) {
+      score += 12;
+    }
+
+    // A small amount of variation prevents
+    // all opponents making identical choices.
+
+    score += randomBetween(-5, 5);
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = target;
+    }
+  }
+
+  return best;
+}
+
+// ==========================================
+// SAFE POSITION SEARCH
+// ==========================================
 
 function findSafePosition(
-  arena,
-  player
+  world,
+  player,
+  desiredClearance
 ) {
+  const arena = world.arena;
 
   let best = {
-
     x: player.x,
-
     y: player.y
-
   };
 
   let bestScore = -Infinity;
 
-  const distances = [
-
-    40,
-    80,
-    120,
-    160
-
+  const radii = [
+    25,
+    50,
+    85,
+    130,
+    190
   ];
 
-  for (const range of distances) {
-
+  for (const radius of radii) {
     for (let i = 0; i < 16; i++) {
-
-      const angle = i * TAU / 16;
+      const angle = i / 16 * TAU;
 
       const x =
-
         player.x +
-
-        Math.cos(angle) * range;
+        Math.cos(angle) * radius;
 
       const y =
-
         player.y +
+        Math.sin(angle) * radius;
 
-        Math.sin(angle) * range;
+      if (
+        !positionIsSafe(
+          arena,
+          x,
+          y,
+          player.radius * 0.5
+        )
+      ) {
+        continue;
+      }
 
-      const edge = clearance(
+      const edge =
+        clearance(arena, x, y);
+
+      const wall =
+        barrierClearance(arena, x, y);
+
+      let score =
+        Math.min(
+          edge,
+          desiredClearance * 1.5
+        ) * 2;
+
+      score +=
+        Math.min(wall, 40) * 0.3;
+
+      score -= radius * 0.2;
+
+      score -= getTileRisk(
         arena,
         x,
         y
       );
 
       if (
-
-        edge <
-
-        player.radius + 5
-
-      ) {
-        continue;
-      }
-
-      if (
-
-        barrierClearance(arena, x, y) <
-
-        player.radius + 3
-
-      ) {
-        continue;
-      }
-
-      if (
-
-        !pathIsClear(
-
+        pathIsClear(
           arena,
-
-          player.x,
-
-          player.y,
-
-          x,
-
-          y,
-
-          player.radius,
-
-          true
-
+          player,
+          { x, y },
+          player.radius * 0.7
         )
-
       ) {
-        continue;
+        score += 30;
       }
-
-      const score =
-
-        edge * 1.4 -
-
-        range * 0.18;
 
       if (score > bestScore) {
-
         bestScore = score;
-
         best = { x, y };
       }
     }
   }
 
-  if (bestScore === -Infinity) {
-
-    const inward = findInwardDirection(
-
-      arena,
-
-      player
-
-    );
-
-    best = {
-
-      x:
-
-        player.x +
-
-        inward.x * 50,
-
-      y:
-
-        player.y +
-
-        inward.y * 50
-
-    };
-  }
-
   return best;
 }
 
-// --------------------------------------------------
-// Opponent targeting
-// --------------------------------------------------
+// ==========================================
+// ATTACK POSITIONING
+// ==========================================
 
-function selectTarget(
+function getAttackPosition(
   world,
   player,
-  personality,
-  previousTargetId = null
+  target,
+  personality
 ) {
+  const separation =
+    distance(player, target);
+
+  const preferredDistance =
+    (A.preferredAttackDistance ?? 115) *
+    personality.preferredDistance;
+
+  const toward = normalize(
+    target.x - player.x,
+    target.y - player.y
+  );
+
+  const targetEdge =
+    clearance(
+      world.arena,
+      target.x,
+      target.y
+    );
+
+  // Aggressive opponents close in when
+  // the target is vulnerable to a knockout.
+
+  if (
+    personality.aggression > 1.2 &&
+    (
+      targetEdge < 45 ||
+      target.instability > 125
+    )
+  ) {
+    return {
+      x: target.x + target.vx * 0.12,
+      y: target.y + target.vy * 0.12
+    };
+  }
+
+  if (
+    separation >
+    preferredDistance * 1.25
+  ) {
+    return {
+      x: target.x + target.vx * 0.18,
+      y: target.y + target.vy * 0.18
+    };
+  }
+
+  // Find a firing position that pushes
+  // the target toward an exposed edge.
 
   let best = null;
-
   let bestScore = -Infinity;
 
-  for (const opponent of world.players) {
+  for (let i = 0; i < 12; i++) {
+    const angle = i / 12 * TAU;
+
+    const x =
+      target.x +
+      Math.cos(angle) * preferredDistance;
+
+    const y =
+      target.y +
+      Math.sin(angle) * preferredDistance;
 
     if (
-
-      !opponent.alive ||
-
-      opponent.id === player.id
-
+      !positionIsSafe(
+        world.arena,
+        x,
+        y,
+        player.radius + 5
+      )
     ) {
       continue;
     }
 
-    const gap = distance(
-
-      player,
-
-      opponent
-
+    const firingDirection = normalize(
+      target.x - x,
+      target.y - y
     );
 
-    const edge = clearance(
+    const projectedX =
+      target.x +
+      firingDirection.x * 80;
 
-      world.arena,
+    const projectedY =
+      target.y +
+      firingDirection.y * 80;
 
-      opponent.x,
-
-      opponent.y
-
-    );
-
-    const vulnerability =
-
-      1 - clamp(
-
-        edge /
-
-        A.edgeAvoidanceDistance,
-
-        0,
-
-        1
-
+    const projectedClearance =
+      clearance(
+        world.arena,
+        projectedX,
+        projectedY
       );
 
     let score =
-
-      150 -
-
-      gap * 0.40;
+      (targetEdge - projectedClearance) *
+      0.8;
 
     score +=
+      Math.min(
+        clearance(world.arena, x, y),
+        70
+      ) * 0.5;
 
-      vulnerability *
+    score -=
+      Math.hypot(
+        x - player.x,
+        y - player.y
+      ) * 0.35;
 
-      100 *
-
-      personality.aggression;
-
-    if (
-
-      opponent.impulseCooldown > 0
-
-    ) {
-
-      score += 12;
-    }
-
-    if (opponent.protection > 0) {
-
-      score -= 120;
-    }
-
-    if (opponent.shieldHits > 0) {
-
-      score -= 35;
-    }
+    score -= getTileRisk(
+      world.arena,
+      x,
+      y
+    );
 
     if (
-
       pathIsClear(
-
         world.arena,
-
-        player.x,
-
-        player.y,
-
-        opponent.x,
-
-        opponent.y,
-
-        B.radius,
-
-        true
-
+        { x, y },
+        target,
+        B.radius
       )
-
     ) {
-
-      score += 25;
-    }
-
-    if (
-
-      opponent.id ===
-
-      previousTargetId
-
-    ) {
-
-      score += 15;
+      score += 35;
     }
 
     if (score > bestScore) {
-
       bestScore = score;
-
-      best = opponent;
+      best = { x, y };
     }
   }
 
-  return best;
+  if (best) return best;
+
+  return {
+    x:
+      target.x -
+      toward.x * preferredDistance,
+
+    y:
+      target.y -
+      toward.y * preferredDistance
+  };
 }
 
-// --------------------------------------------------
-// Movement candidate evaluation
-// --------------------------------------------------
+// ==========================================
+// MOVEMENT PLANNING
+// ==========================================
 
 function chooseMovement(
   world,
@@ -833,2006 +1028,1503 @@ function chooseMovement(
   destination,
   difficulty,
   personality,
-  recovery = false
+  options = {}
 ) {
+  const desiredClearance =
+    getDesiredClearance(world, player);
 
-  if (player.impulseCooldown > 0) {
+  const currentDistance =
+    distance(player, destination);
 
-    return null;
+  const direct = normalize(
+    destination.x - player.x,
+    destination.y - player.y
+  );
+
+  const directAngle =
+    Math.atan2(direct.y, direct.x);
+
+  const maximumStrength = clamp(
+    difficulty.movementStrength ??
+    difficulty.impulseMultiplier ??
+    1,
+
+    0.3,
+    1
+  );
+
+  const strengths = [
+    maximumStrength,
+    maximumStrength * 0.55
+  ];
+
+  let best = null;
+  let bestScore = -Infinity;
+
+  const directions = [];
+
+  for (let i = 0; i < 12; i++) {
+    const angle =
+      directAngle + i / 12 * TAU;
+
+    directions.push({
+      x: Math.cos(angle),
+      y: Math.sin(angle)
+    });
   }
 
-  const arena = world.arena;
+  const candidates = [];
 
-  const horizon = Math.max(
+  for (const direction of directions) {
+    for (const strength of strengths) {
+      candidates.push({
+        direction,
+        strength
+      });
+    }
+  }
 
-    TACTICS.minimumPredictionTime,
+  candidates.push({
+    direction: { x: 0, y: 0 },
+    strength: 0
+  });
 
-    P.impulseCooldown *
-
-    player.cooldownMultiplier
-
-  );
-
-  const currentDistance = distance(
-
-    player,
-
-    destination
-
-  );
-
-  const coast = predictMotion(
-
-    arena,
-
-    player,
-
-    0,
-
-    0,
-
-    0,
-
-    horizon
-
-  );
-
-  function scorePrediction(
-    prediction,
-    strength
-  ) {
+  for (const candidate of candidates) {
+    const prediction = predictMotion(
+      world,
+      player,
+      candidate.direction,
+      candidate.strength
+    );
 
     if (!prediction.safe) {
-
-      return -100000;
+      continue;
     }
 
-    const finalDistance = distance(
-
-      prediction,
-
-      destination
-
-    );
-
-    const progress =
-
-      currentDistance -
-
-      finalDistance;
-
-    const safety = clamp(
-
-      prediction.finalClearance,
-
-      0,
-
-      100
-
-    );
-
-    const minimumSafety = clamp(
-
-      prediction.minimumClearance,
-
-      0,
-
-      60
-
-    );
+    const remainingDistance =
+      distance(prediction, destination);
 
     let score =
+      (currentDistance - remainingDistance) *
+      1.6;
 
-      progress *
+    const safetyDeficit = Math.max(
+      0,
+      desiredClearance -
+      prediction.minimumClearance
+    );
 
-      (recovery ? 1.2 : 1.5);
-
-    score +=
-
-      safety *
-
+    score -=
+      safetyDeficit *
       personality.caution *
+      (options.recovery ? 4 : 1.6);
 
-      (recovery ? 1.5 : 0.55);
-
-    score +=
-
-      minimumSafety *
-
-      (recovery ? 0.8 : 0.25);
-
-    if (prediction.blocked) {
-
-      score -= 70;
+    if (options.recovery) {
+      score +=
+        prediction.finalClearance * 2;
     }
 
-    if (prediction.edgeStopped) {
+    if (prediction.blocked) {
+      score -= 90;
+    }
 
-      score -= recovery ? 100 : 25;
+    score -= getTileRisk(
+      world.arena,
+      prediction.x,
+      prediction.y
+    );
+
+    if (options.dodge) {
+      score -= projectileRisk(
+        world,
+        player,
+        prediction
+      ) * 2.5;
     }
 
     if (
-
-      prediction.finalClearance <
-
-      TACTICS.criticalEdgeDistance
-
+      candidate.strength === 0 &&
+      currentDistance > 25
     ) {
-
-      score -= recovery ? 100 : 30;
+      score -= 18;
     }
 
-    score -= strength * 5;
+    // Favor useful movement over camping.
 
-    return score;
+    if (
+      candidate.strength === 0 &&
+      (player.stationaryTime ?? 0) > 1.5
+    ) {
+      score -= 30;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+
+      best = {
+        x: candidate.direction.x,
+        y: candidate.direction.y,
+        strength: candidate.strength
+      };
+    }
   }
 
-  let bestScore = scorePrediction(
+  if (best) return best;
 
-    coast,
+  // Emergency fallback when every
+  // predicted route has some risk.
 
-    0
-
+  const safe = findSafePosition(
+    world,
+    player,
+    desiredClearance
   );
 
-  let best = null;
-
-  const direct = normalize(
-
-    destination.x - player.x,
-
-    destination.y - player.y
-
+  const direction = normalize(
+    safe.x - player.x,
+    safe.y - player.y
   );
 
-  const baseAngle = Math.atan2(
+  return {
+    x: direction.x,
+    y: direction.y,
+    strength: maximumStrength
+  };
+}
 
-    direct.y,
+// ==========================================
+// INTERCEPT AIMING
+// ==========================================
 
-    direct.x
+function calculateIntercept(
+  shooter,
+  target,
+  speed = B.speed
+) {
+  const dx = target.x - shooter.x;
+  const dy = target.y - shooter.y;
 
+  // Projectiles do not inherit
+  // the shooter's movement velocity.
+
+  const vx = target.vx ?? 0;
+  const vy = target.vy ?? 0;
+
+  const a =
+    vx * vx +
+    vy * vy -
+    speed * speed;
+
+  const b =
+    2 * (dx * vx + dy * vy);
+
+  const c =
+    dx * dx + dy * dy;
+
+  let time = 0;
+
+  if (Math.abs(a) < EPSILON) {
+    if (Math.abs(b) > EPSILON) {
+      time = -c / b;
+    }
+  } else {
+    const discriminant =
+      b * b - 4 * a * c;
+
+    if (discriminant >= 0) {
+      const root =
+        Math.sqrt(discriminant);
+
+      const t1 =
+        (-b - root) / (2 * a);
+
+      const t2 =
+        (-b + root) / (2 * a);
+
+      const positive = [t1, t2].filter(
+        value => value > 0
+      );
+
+      if (positive.length) {
+        time = Math.min(...positive);
+      }
+    }
+  }
+
+  time = clamp(
+    time,
+    0,
+    Math.min(B.lifetime, 0.75)
   );
 
-  for (
+  return {
+    x: target.x + vx * time,
+    y: target.y + vy * time,
+    time
+  };
+}
 
-    let i = 0;
+// ==========================================
+// INTENTIONAL BANK SHOTS
+// ==========================================
 
-    i < TACTICS.movementDirections;
+function reflectPointAcrossLine(
+  point,
+  x1,
+  y1,
+  x2,
+  y2
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
 
-    i++
+  const squared =
+    dx * dx + dy * dy;
 
+  if (squared < EPSILON) {
+    return null;
+  }
+
+  const t =
+    (
+      (point.x - x1) * dx +
+      (point.y - y1) * dy
+    ) / squared;
+
+  const px = x1 + dx * t;
+  const py = y1 + dy * t;
+
+  return {
+    x: 2 * px - point.x,
+    y: 2 * py - point.y
+  };
+}
+
+function lineIntersection(a, b, c, d) {
+  const rx = b.x - a.x;
+  const ry = b.y - a.y;
+
+  const sx = d.x - c.x;
+  const sy = d.y - c.y;
+
+  const denominator =
+    cross(rx, ry, sx, sy);
+
+  if (
+    Math.abs(denominator) <
+    EPSILON
   ) {
+    return null;
+  }
 
-    const angle =
+  const qx = c.x - a.x;
+  const qy = c.y - a.y;
 
-      baseAngle +
+  const t =
+    cross(qx, qy, sx, sy) /
+    denominator;
 
-      i * TAU /
+  const u =
+    cross(qx, qy, rx, ry) /
+    denominator;
 
-      TACTICS.movementDirections;
+  return {
+    x: a.x + rx * t,
+    y: a.y + ry * t,
+    t,
+    u
+  };
+}
 
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
+function findBankShot(
+  world,
+  shooter,
+  target
+) {
+  let best = null;
+  let bestScore = -Infinity;
 
-    for (
+  for (const wall of world.arena.barriers) {
+    const dx = wall.x2 - wall.x1;
+    const dy = wall.y2 - wall.y1;
 
-      const candidateStrength of
+    const wallLength =
+      Math.hypot(dx, dy);
 
-      TACTICS.movementStrengths
+    if (wallLength < 12) {
+      continue;
+    }
 
-    ) {
+    let nx = -dy / wallLength;
+    let ny = dx / wallLength;
 
-      const strength = clamp(
+    const side = dot(
+      shooter.x - wall.x1,
+      shooter.y - wall.y1,
+      nx,
+      ny
+    );
 
-        candidateStrength *
+    if (side < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
 
-        difficulty.impulseMultiplier,
+    const offset =
+      wall.thickness / 2 +
+      B.radius;
 
-        P.minimumImpulse,
+    const start = {
+      x: wall.x1 + nx * offset,
+      y: wall.y1 + ny * offset
+    };
 
-        1
+    const end = {
+      x: wall.x2 + nx * offset,
+      y: wall.y2 + ny * offset
+    };
 
+    let predictedTarget =
+      calculateIntercept(
+        shooter,
+        target
       );
 
-      const prediction = predictMotion(
+    let bounce = null;
+    let totalDistance = 0;
 
-        arena,
+    // Refine the predicted target position
+    // using the longer reflected shot path.
 
-        player,
-
-        dx,
-
-        dy,
-
-        strength,
-
-        horizon
-
+    for (let iteration = 0; iteration < 3; iteration++) {
+      const targetSide = dot(
+        predictedTarget.x - start.x,
+        predictedTarget.y - start.y,
+        nx,
+        ny
       );
 
-      const score = scorePrediction(
+      if (targetSide <= 0) {
+        bounce = null;
+        break;
+      }
 
-        prediction,
+      const reflected =
+        reflectPointAcrossLine(
+          predictedTarget,
+          start.x,
+          start.y,
+          end.x,
+          end.y
+        );
 
-        strength
+      if (!reflected) {
+        bounce = null;
+        break;
+      }
 
+      bounce = lineIntersection(
+        shooter,
+        reflected,
+        start,
+        end
       );
 
-      if (score > bestScore + 2) {
+      if (
+        !bounce ||
+        bounce.t <= 0 ||
+        bounce.t >= 1 ||
+        bounce.u < 0.08 ||
+        bounce.u > 0.92
+      ) {
+        bounce = null;
+        break;
+      }
 
-        bestScore = score;
+      const firstLeg =
+        distance(shooter, bounce);
 
-        best = {
+      const secondLeg =
+        distance(bounce, predictedTarget);
 
-          directionX: dx,
+      totalDistance =
+        firstLeg + secondLeg;
 
-          directionY: dy,
+      if (iteration < 2) {
+        const flightTime =
+          firstLeg / B.speed +
+          secondLeg /
+          (B.speed * B.restitution);
 
-          strength,
+        predictedTarget = {
+          x:
+            target.x +
+            target.vx * flightTime,
 
-          prediction
-
+          y:
+            target.y +
+            target.vy * flightTime
         };
       }
+    }
+
+    if (!bounce) continue;
+
+    if (
+      totalDistance >
+      (A.projectileAttackDistance ?? 310) * 1.8
+    ) {
+      continue;
+    }
+
+    if (
+      !isOnPlatform(
+        world.arena,
+        predictedTarget.x,
+        predictedTarget.y
+      )
+    ) {
+      continue;
+    }
+
+    const direction = normalize(
+      bounce.x - shooter.x,
+      bounce.y - shooter.y
+    );
+
+    const incidence =
+      Math.abs(
+        dot(
+          direction.x,
+          direction.y,
+          nx,
+          ny
+        )
+      );
+
+    if (incidence < 0.2) {
+      continue;
+    }
+
+    if (
+      !pathIsClear(
+        world.arena,
+        shooter,
+        bounce,
+        B.radius,
+        wall
+      )
+    ) {
+      continue;
+    }
+
+    if (
+      !pathIsClear(
+        world.arena,
+        bounce,
+        predictedTarget,
+        B.radius,
+        wall
+      )
+    ) {
+      continue;
+    }
+
+    const score =
+      100 -
+      totalDistance * 0.12 +
+      incidence * 15;
+
+    if (score > bestScore) {
+      bestScore = score;
+
+      best = {
+        direction,
+        bounce,
+        target: predictedTarget,
+        totalDistance,
+        bankShot: true
+      };
     }
   }
 
   return best;
 }
 
-// --------------------------------------------------
-// Tactical attack positioning
-// --------------------------------------------------
-
-function attackPosition(
-  world,
-  player,
-  target
-) {
-
-  const inward = findInwardDirection(
-
-    world.arena,
-
-    target
-
-  );
-
-  const desiredDistance =
-
-    A.preferredAttackDistance * 0.65;
-
-  const desired = {
-
-    x:
-
-      target.x +
-
-      inward.x * desiredDistance,
-
-    y:
-
-      target.y +
-
-      inward.y * desiredDistance
-
-  };
-
-  if (
-
-    clearance(
-
-      world.arena,
-
-      desired.x,
-
-      desired.y
-
-    ) >= player.radius + 8 &&
-
-    barrierClearance(
-
-      world.arena,
-
-      desired.x,
-
-      desired.y
-
-    ) >= player.radius
-
-  ) {
-
-    return desired;
-  }
-
-  const direction = normalize(
-
-    player.x - target.x,
-
-    player.y - target.y
-
-  );
-
-  const fallback = {
-
-    x:
-
-      target.x +
-
-      direction.x * desiredDistance,
-
-    y:
-
-      target.y +
-
-      direction.y * desiredDistance
-
-  };
-
-  if (
-
-    clearance(
-
-      world.arena,
-
-      fallback.x,
-
-      fallback.y
-
-    ) >= player.radius + 5
-
-  ) {
-
-    return fallback;
-  }
-
-  return findSafePosition(
-
-    world.arena,
-
-    player
-
-  );
-}
-
-// --------------------------------------------------
-// Projectile interception
-// --------------------------------------------------
-
-function calculateShot(
-  player,
-  target,
-  aimError = 0
-) {
-
-  const dx = target.x - player.x;
-  const dy = target.y - player.y;
-
-  // Projectiles inherit the shooter's
-  // existing movement velocity.
-
-  const vx = target.vx - player.vx;
-  const vy = target.vy - player.vy;
-
-  const a =
-
-    vx * vx +
-
-    vy * vy -
-
-    B.speed * B.speed;
-
-  const b =
-
-    2 * (dx * vx + dy * vy);
-
-  const c =
-
-    dx * dx +
-
-    dy * dy;
-
-  let time =
-
-    Math.sqrt(c) /
-
-    B.speed;
-
-  if (Math.abs(a) > EPSILON) {
-
-    const discriminant =
-
-      b * b - 4 * a * c;
-
-    if (discriminant >= 0) {
-
-      const root = Math.sqrt(
-
-        discriminant
-
-      );
-
-      const t1 =
-
-        (-b - root) / (2 * a);
-
-      const t2 =
-
-        (-b + root) / (2 * a);
-
-      const valid = [t1, t2].filter(
-
-        value =>
-
-          value > 0 &&
-
-          Number.isFinite(value)
-
-      );
-
-      if (valid.length) {
-
-        time = Math.min(...valid);
-      }
-    }
-
-  } else if (Math.abs(b) > EPSILON) {
-
-    const solution = -c / b;
-
-    if (solution > 0) {
-
-      time = solution;
-    }
-  }
-
-  time = clamp(
-
-    time,
-
-    0,
-
-    B.lifetime
-
-  );
-
-  const direction = normalize(
-
-    dx + vx * time,
-
-    dy + vy * time
-
-  );
-
-  const error =
-
-    (Math.random() * 2 - 1) *
-
-    aimError;
-
-  return rotateVector(
-
-    direction.x,
-
-    direction.y,
-
-    error
-
-  );
-}
-
-// --------------------------------------------------
-// Evaluate firing recoil
-// --------------------------------------------------
+// ==========================================
+// FIRING SAFETY
+// ==========================================
 
 function recoilIsSafe(
   world,
   player,
   direction
 ) {
+  if (
+    !world.arena.contracting &&
+    M.protectSelfRecoil
+  ) {
+    return true;
+  }
 
-  const simulated = {
+  const recoil =
+    B.recoilStrength /
+    Math.max(0.1, player.mass);
 
-    ...player,
+  const horizon = 0.25;
 
-    vx:
-
+  const predictedX =
+    player.x +
+    (
       player.vx -
+      direction.x * recoil
+    ) * horizon;
 
-      direction.x *
-
-      B.recoilStrength /
-
-      player.mass,
-
-    vy:
-
+  const predictedY =
+    player.y +
+    (
       player.vy -
+      direction.y * recoil
+    ) * horizon;
 
-      direction.y *
-
-      B.recoilStrength /
-
-      player.mass
-
-  };
-
-  const prediction = predictMotion(
-
+  return isOnPlatform(
     world.arena,
-
-    simulated,
-
-    0,
-
-    0,
-
-    0,
-
-    0.5
-
+    predictedX,
+    predictedY
   );
-
-  return prediction.safe;
 }
 
-// --------------------------------------------------
-// Verify projectile trajectory
-// --------------------------------------------------
-
-function shotPathIsClear(
+function attemptShot(
   world,
   player,
-  direction,
-  target
+  target,
+  difficulty,
+  personality
 ) {
+  if (
+    !target?.alive ||
+    player.ammo <= 0 ||
+    player.fireCooldown > EPSILON ||
+    target.protection > 0
+  ) {
+    return null;
+  }
 
-  const velocity = {
+  const separation =
+    distance(player, target);
 
-    x:
+  if (
+    separation >
+    (A.projectileAttackDistance ?? 310) * 1.5
+  ) {
+    return null;
+  }
 
-      direction.x * B.speed +
+  let shot = null;
 
-      player.vx,
+  const intercept =
+    calculateIntercept(
+      player,
+      target
+    );
 
-    y:
+  if (
+    separation <=
+      (A.projectileAttackDistance ?? 310) &&
+    isOnPlatform(
+      world.arena,
+      intercept.x,
+      intercept.y
+    ) &&
+    pathIsClear(
+      world.arena,
+      player,
+      intercept,
+      B.radius
+    )
+  ) {
+    shot = {
+      direction: normalize(
+        intercept.x - player.x,
+        intercept.y - player.y
+      ),
 
-      direction.y * B.speed +
+      target: intercept,
+      bankShot: false
+    };
+  }
 
-      player.vy
+  const bankProbability = clamp(
+    difficulty.bankShotProbability *
+    personality.bankShotInterest,
 
-  };
-
-  const speed = magnitude(
-
-    velocity.x,
-
-    velocity.y
-
+    0,
+    1
   );
 
-  if (speed < EPSILON) {
+  if (
+    A.attemptBankShots &&
+    (
+      !shot ||
+      Math.random() < bankProbability * 0.3
+    ) &&
+    Math.random() < bankProbability
+  ) {
+    const bank = findBankShot(
+      world,
+      player,
+      target
+    );
 
+    if (bank) {
+      shot = bank;
+    }
+  }
+
+  if (!shot) return null;
+
+  const aggression = clamp(
+    difficulty.aggression *
+    personality.shooting,
+
+    0.15,
+    1
+  );
+
+  if (Math.random() > aggression) {
+    return null;
+  }
+
+  const error =
+    randomBetween(
+      -difficulty.aimError,
+      difficulty.aimError
+    ) *
+    (shot.bankShot ? 0.65 : 1);
+
+  const direction = rotateVector(
+    shot.direction.x,
+    shot.direction.y,
+    error
+  );
+
+  if (
+    !recoilIsSafe(
+      world,
+      player,
+      direction
+    )
+  ) {
+    return null;
+  }
+
+  setPlayerFacing(
+    player,
+    direction.x,
+    direction.y
+  );
+
+  const fired = fireProjectile(
+    world,
+    player,
+    direction.x,
+    direction.y
+  );
+
+  if (!fired) return null;
+
+  return {
+    ...shot,
+    direction
+  };
+}
+
+// ==========================================
+// POWER-UP DECISIONS
+// ==========================================
+
+function shouldActivatePowerup(
+  world,
+  player,
+  target,
+  threat
+) {
+  if (
+    !player.powerup ||
+    player.activePowerup
+  ) {
     return false;
   }
 
-  const gap = distance(
+  const opponents =
+    getOpponents(world, player);
 
-    player,
+  const separation = target
+    ? distance(player, target)
+    : Infinity;
 
-    target
+  switch (player.powerup) {
+    case "blast": {
+      const radius =
+        P.types.blast.radius;
 
-  );
+      return opponents.some(
+        opponent =>
+          opponent.protection <= 0 &&
+          distance(player, opponent) <
+          radius * 0.75
+      );
+    }
 
-  const travelTime =
+    case "shield":
+      return (
+        Boolean(threat) ||
+        separation < 100 ||
+        player.instability > 100
+      );
 
-    gap / speed;
+    case "multishot":
+      return (
+        player.ammo >= 2 &&
+        separation < 220
+      );
 
-  const offset =
+    case "ricochet":
+      return (
+        player.ammo >= 2 &&
+        separation < 280 &&
+        world.arena.barriers.length > 0
+      );
 
-    player.radius +
+    case "heavyweight":
+      return (
+        separation < 150 ||
+        player.instability > 90
+      );
 
-    B.radius +
+    case "turbo":
+      return (
+        world.arena.contracting ||
+        separation < 240
+      );
 
-    2;
+    case "giant":
+      return (
+        separation < 140 &&
+        clearance(
+          world.arena,
+          player.x,
+          player.y
+        ) > player.radius * 2
+      );
 
-  const startX =
-
-    player.x +
-
-    direction.x * offset;
-
-  const startY =
-
-    player.y +
-
-    direction.y * offset;
-
-  return pathIsClear(
-
-    world.arena,
-
-    startX,
-
-    startY,
-
-    startX + velocity.x * travelTime,
-
-    startY + velocity.y * travelTime,
-
-    B.radius,
-
-    true
-
-  );
+    default:
+      return false;
+  }
 }
 
-// --------------------------------------------------
-// Individual AI controller
-// --------------------------------------------------
+function shouldContestCapsule(
+  world,
+  player,
+  personality
+) {
+  const capsule = world.capsule;
+
+  if (
+    !capsule?.alive ||
+    player.powerup ||
+    player.activePowerup
+  ) {
+    return false;
+  }
+
+  if (
+    !positionIsSafe(
+      world.arena,
+      capsule.x,
+      capsule.y,
+      player.radius
+    )
+  ) {
+    return false;
+  }
+
+  const separation =
+    distance(player, capsule);
+
+  const maximumDistance =
+    220 * personality.powerupInterest;
+
+  return separation < maximumDistance;
+}
+
+// ==========================================
+// INDIVIDUAL AI CONTROLLER
+// ==========================================
 
 export class AIController {
 
   constructor(
     playerId,
     difficulty = A.defaultDifficulty,
-    personality = PERSONALITIES.tactical
+    personality = "tactical"
   ) {
-
     this.playerId = playerId;
 
-    this.personality = personality;
+    this.personalityName =
+      typeof personality === "string"
+        ? personality
+        : "tactical";
+
+    this.personality = {
+      ...PERSONALITIES.tactical,
+
+      ...(
+        typeof personality === "object"
+          ? personality
+          : PERSONALITIES[personality]
+      )
+    };
 
     this.difficultyName = difficulty;
 
     this.difficulty =
-
-      A.difficulties[difficulty] ??
-
-      A.difficulties[A.defaultDifficulty];
+      getDifficulty(difficulty);
 
     this.reactionTimer =
+      randomBetween(0.05, 0.2);
 
-      Math.random() *
-
-      this.difficulty.reactionInterval;
+    this.movementTimer = 0;
 
     this.targetId = null;
-
     this.destination = null;
 
-    this.pendingShot = null;
+    this.movement = {
+      x: 0,
+      y: 0,
+      strength: 0
+    };
 
-    this.behavior = "idle";
+    this.behavior = "searching";
+
+    this.lastShot = null;
+    this.lastThreat = null;
+
+    this.dodging = false;
+    this.recovering = false;
+
+    this.strafeDirection =
+      Math.random() < 0.5 ? -1 : 1;
+
+    this.strafeTimer =
+      randomBetween(0.8, 1.8);
   }
 
-  // ------------------------------------------------
-  // Difficulty adjustment
-  // ------------------------------------------------
-
   setDifficulty(difficulty) {
-
-    if (!A.difficulties[difficulty]) {
-
-      return false;
-    }
-
     this.difficultyName = difficulty;
 
     this.difficulty =
-
-      A.difficulties[difficulty];
-
-    this.pendingShot = null;
-
-    return true;
+      getDifficulty(difficulty);
   }
 
   reset() {
-
     this.reactionTimer =
+      randomBetween(0.05, 0.2);
 
-      Math.random() *
-
-      this.difficulty.reactionInterval;
+    this.movementTimer = 0;
 
     this.targetId = null;
-
     this.destination = null;
 
-    this.pendingShot = null;
+    this.movement = {
+      x: 0,
+      y: 0,
+      strength: 0
+    };
 
-    this.behavior = "idle";
+    this.behavior = "searching";
+
+    this.lastShot = null;
+    this.lastThreat = null;
+
+    this.dodging = false;
+    this.recovering = false;
   }
 
-  // ------------------------------------------------
-  // Fixed-step AI update
-  // ------------------------------------------------
+  // ========================================
+  // CONTINUOUS UPDATE
+  // ========================================
 
   update(
     world,
     dt,
     activatePowerup = null
   ) {
-
-    const player = world.players.find(
-
-      item => item.id === this.playerId
-
+    const player = getPlayer(
+      world,
+      this.playerId
     );
 
     if (!player?.alive) {
-
-      this.pendingShot = null;
-
-      this.behavior = "eliminated";
-
       return;
-    }
-
-    // Complete a previously aimed shot.
-
-    if (this.pendingShot) {
-
-      this.pendingShot.remaining -= dt;
-
-      if (
-
-        this.pendingShot.remaining <= 0
-
-      ) {
-
-        this.completeShot(
-
-          world,
-
-          player
-
-        );
-      }
     }
 
     this.reactionTimer -= dt;
+    this.movementTimer -= dt;
+    this.strafeTimer -= dt;
 
-    if (this.reactionTimer > 0) {
+    if (this.strafeTimer <= 0) {
+      this.strafeDirection *= -1;
 
-      return;
+      this.strafeTimer =
+        randomBetween(0.8, 1.8);
     }
 
-    const variation =
+    const shouldThink =
+      this.reactionTimer <= 0;
 
-      0.85 + Math.random() * 0.30;
+    if (shouldThink) {
+      this.reactionTimer =
+        this.difficulty.reactionInterval *
+        randomBetween(0.85, 1.15);
 
-    this.reactionTimer =
-
-      this.difficulty.reactionInterval *
-
-      variation;
-
-    this.think(
-
-      world,
-
-      player,
-
-      activatePowerup
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Determine whether recovery is needed
-  // ------------------------------------------------
-
-  needsRecovery(world, player) {
-
-    const edge = clearance(
-
-      world.arena,
-
-      player.x,
-
-      player.y
-
-    );
-
-    const prediction = predictMotion(
-
-      world.arena,
-
-      player,
-
-      0,
-
-      0,
-
-      0,
-
-      0.65
-
-    );
-
-    const externalSpeed = magnitude(
-
-      player.externalVX ?? 0,
-
-      player.externalVY ?? 0
-
-    );
-
-    if (!prediction.safe) {
-
-      return true;
-    }
-
-    if (
-
-      edge <
-
-      TACTICS.criticalEdgeDistance
-
-    ) {
-
-      return true;
-    }
-
-    return (
-
-      externalSpeed >
-
-        TACTICS.safeExternalSpeed &&
-
-      prediction.finalClearance <
-
-        TACTICS.recoveryDistance
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Emergency recovery
-  // ------------------------------------------------
-
-  recover(world, player) {
-
-    this.behavior = "recovering";
-
-    this.pendingShot = null;
-
-    const destination = findSafePosition(
-
-      world.arena,
-
-      player
-
-    );
-
-    this.destination = destination;
-
-    const movement = chooseMovement(
-
-      world,
-
-      player,
-
-      destination,
-
-      this.difficulty,
-
-      this.personality,
-
-      true
-
-    );
-
-    if (movement) {
-
-      return launchPlayer(
-
+      this.think(
         world,
-
         player,
-
-        movement.directionX,
-
-        movement.directionY,
-
-        movement.strength
-
+        activatePowerup
       );
     }
 
-    // Firing recoil can provide emergency
-    // movement while the launch is recharging.
+    if (this.movementTimer <= 0) {
+      this.movementTimer =
+        Math.max(
+          A.movementUpdateInterval ?? 0.05,
+          0.1
+        );
 
-    if (
-
-      player.ammo > 0 &&
-
-      player.fireCooldown <= 0
-
-    ) {
-
-      const inward = findInwardDirection(
-
-        world.arena,
-
+      this.updateMovement(
+        world,
         player
-
       );
+    }
 
-      const externalOutward = -(
-
-        (player.externalVX ?? 0) *
-
-          inward.x +
-
-        (player.externalVY ?? 0) *
-
-          inward.y
-
+    if (this.movement.strength > 0) {
+      setMovementInput(
+        player,
+        this.movement.x,
+        this.movement.y,
+        this.movement.strength
       );
-
-      if (
-
-        externalOutward >=
-
-        TACTICS.safeExternalSpeed
-
-      ) {
-
-        setPlayerFacing(
-
-          player,
-
-          -inward.x,
-
-          -inward.y
-
-        );
-
-        return fireForward(
-
-          world,
-
-          player
-
-        );
-      }
-    }
-
-    return false;
-  }
-
-  // ------------------------------------------------
-  // Power-up activation
-  // ------------------------------------------------
-
-  attemptPowerup(
-    world,
-    player,
-    target,
-    activatePowerup
-  ) {
-
-    if (
-
-      !player.powerup ||
-
-      typeof activatePowerup !== "function"
-
-    ) {
-
-      return false;
-    }
-
-    const type = player.powerup;
-
-    if (type === "blast") {
-
-      const radius =
-
-        C.types.blast.radius;
-
-      const nearby = world.players.some(
-
-        opponent =>
-
-          opponent.alive &&
-
-          opponent.id !== player.id &&
-
-          opponent.protection <= 0 &&
-
-          distance(player, opponent) <
-
-            radius * 0.8
-
-      );
-
-      if (!nearby) {
-
-        return false;
-      }
-    }
-
-    if (
-
-      type === "multishot" ||
-
-      type === "ricochet"
-
-    ) {
-
-      if (
-
-        !target ||
-
-        player.ammo < 2 ||
-
-        distance(player, target) >
-
-          A.projectileAttackDistance
-
-      ) {
-
-        return false;
-      }
-    }
-
-    if (type === "shield") {
-
-      const danger =
-
-        target &&
-
-        distance(player, target) < 140;
-
-      if (
-
-        !danger &&
-
-        !this.needsRecovery(world, player)
-
-      ) {
-
-        return false;
-      }
-    }
-
-    return activatePowerup(
-
-      world,
-
-      player
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Contest incoming power-ups
-  // ------------------------------------------------
-
-  attemptCapsule(world, player) {
-
-    const capsule = world.capsule;
-
-    if (
-
-      !capsule?.alive ||
-
-      player.powerup ||
-
-      player.activePowerup
-
-    ) {
-
-      return false;
-    }
-
-    const gap = distance(
-
-      player,
-
-      capsule
-
-    );
-
-    const interest =
-
-      this.personality.powerupInterest;
-
-    if (gap > 230 * interest) {
-
-      return false;
-    }
-
-    if (
-
-      clearance(
-
-        world.arena,
-
-        capsule.x,
-
-        capsule.y
-
-      ) < player.radius + 5
-
-    ) {
-
-      return false;
-    }
-
-    const destination = {
-
-      x: capsule.x,
-
-      y: capsule.y
-
-    };
-
-    const movement = chooseMovement(
-
-      world,
-
-      player,
-
-      destination,
-
-      this.difficulty,
-
-      this.personality
-
-    );
-
-    if (!movement) {
-
-      return false;
-    }
-
-    this.pendingShot = null;
-
-    this.behavior = "powerup";
-
-    this.destination = destination;
-
-    return launchPlayer(
-
-      world,
-
-      player,
-
-      movement.directionX,
-
-      movement.directionY,
-
-      movement.strength
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Aim before firing
-  // ------------------------------------------------
-
-  attemptShot(
-    world,
-    player,
-    target
-  ) {
-
-    if (
-
-      this.pendingShot ||
-
-      !target?.alive ||
-
-      target.protection > 0 ||
-
-      player.ammo < 1 ||
-
-      player.fireCooldown > 0
-
-    ) {
-
-      return false;
-    }
-
-    const gap = distance(
-
-      player,
-
-      target
-
-    );
-
-    if (
-
-      gap >
-
-      A.projectileAttackDistance
-
-    ) {
-
-      return false;
-    }
-
-    const direction = calculateShot(
-
-      player,
-
-      target,
-
-      this.difficulty.aimError
-
-    );
-
-    if (
-
-      !shotPathIsClear(
-
-        world,
-
-        player,
-
-        direction,
-
-        target
-
-      )
-
-    ) {
-
-      return false;
-    }
-
-    if (
-
-      !recoilIsSafe(
-
-        world,
-
-        player,
-
-        direction
-
-      )
-
-    ) {
-
-      return false;
-    }
-
-    const shootingProbability = clamp(
-
-      this.difficulty.aggression *
-
-      this.personality.shooting,
-
-      0.15,
-
-      1
-
-    );
-
-    if (
-
-      Math.random() >
-
-      shootingProbability
-
-    ) {
-
-      return false;
-    }
-
-    setPlayerFacing(
-
-      player,
-
-      direction.x,
-
-      direction.y
-
-    );
-
-    const aimTime = clamp(
-
-      this.difficulty.reactionInterval *
-
-      0.30,
-
-      TACTICS.minimumAimTime,
-
-      TACTICS.maximumAimTime
-
-    );
-
-    this.pendingShot = {
-
-      targetId: target.id,
-
-      directionX: direction.x,
-
-      directionY: direction.y,
-
-      remaining: aimTime
-
-    };
-
-    this.behavior = "aiming";
-
-    return true;
-  }
-
-  // ------------------------------------------------
-  // Complete directional shot
-  // ------------------------------------------------
-
-  completeShot(world, player) {
-
-    const shot = this.pendingShot;
-
-    this.pendingShot = null;
-
-    if (!shot) return false;
-
-    const target = world.players.find(
-
-      opponent =>
-
-        opponent.id === shot.targetId
-
-    );
-
-    if (
-
-      !target?.alive ||
-
-      target.protection > 0 ||
-
-      player.fireCooldown > 0 ||
-
-      player.ammo < 1
-
-    ) {
-
-      return false;
-    }
-
-    if (this.needsRecovery(world, player)) {
-
-      return false;
-    }
-
-    const facing = getPlayerFacing(
-
-      player
-
-    );
-
-    const alignment =
-
-      facing.x * shot.directionX +
-
-      facing.y * shot.directionY;
-
-    // Cancel if the opponent changed
-    // direction before the shot.
-
-    if (alignment < 0.98) {
-
-      return false;
-    }
-
-    if (
-
-      !shotPathIsClear(
-
-        world,
-
-        player,
-
-        facing,
-
-        target
-
-      )
-
-    ) {
-
-      return false;
-    }
-
-    if (
-
-      !recoilIsSafe(
-
-        world,
-
-        player,
-
-        facing
-
-      )
-
-    ) {
-
-      return false;
-    }
-
-    const fired = fireForward(
-
-      world,
-
-      player
-
-    );
-
-    if (fired) {
-
-      this.behavior = "firing";
-    }
-
-    return fired;
-  }
-
-  // ------------------------------------------------
-  // Tactical movement
-  // ------------------------------------------------
-
-  attemptMovement(
-    world,
-    player,
-    target
-  ) {
-
-    if (
-
-      !target ||
-
-      player.impulseCooldown > 0
-
-    ) {
-
-      return false;
-    }
-
-    const gap = distance(
-
-      player,
-
-      target
-
-    );
-
-    let destination;
-
-    const targetEdge = clearance(
-
-      world.arena,
-
-      target.x,
-
-      target.y
-
-    );
-
-    const vulnerable =
-
-      targetEdge <
-
-      A.edgeAvoidanceDistance;
-
-    const aggressive =
-
-      this.difficulty.aggression *
-
-      this.personality.aggression;
-
-    const ram =
-
-      target.protection <= 0 &&
-
-      gap < 160 &&
-
-      Math.random() <
-
-        clamp(
-
-          aggressive *
-
-          (vulnerable ? 1.0 : 0.45),
-
-          0,
-
-          1
-
-        );
-
-    if (ram) {
-
-      // Aim slightly ahead of a moving
-      // opponent when attempting a ram.
-
-      destination = {
-
-        x:
-
-          target.x +
-
-          target.vx * 0.15,
-
-        y:
-
-          target.y +
-
-          target.vy * 0.15
-
-      };
-
-      this.behavior = "ramming";
-
     } else {
+      clearMovementInput(player);
+    }
 
-      destination = attackPosition(
+    // Fire only after movement has been
+    // applied so the facing indicator
+    // agrees with the projectile direction.
 
+    if (
+      shouldThink &&
+      !this.recovering &&
+      !this.dodging
+    ) {
+      const target = getPlayer(
         world,
-
-        player,
-
-        target
-
+        this.targetId
       );
 
-      this.behavior = "positioning";
+      const shot = attemptShot(
+        world,
+        player,
+        target,
+        this.difficulty,
+        this.personality
+      );
+
+      if (shot) {
+        this.lastShot = {
+          ...shot,
+          time: world.time
+        };
+
+        this.behavior = shot.bankShot
+          ? "bankShot"
+          : "firing";
+      }
     }
-
-    this.destination = destination;
-
-    const movement = chooseMovement(
-
-      world,
-
-      player,
-
-      destination,
-
-      this.difficulty,
-
-      this.personality
-
-    );
-
-    if (!movement) {
-
-      return false;
-    }
-
-    this.pendingShot = null;
-
-    return launchPlayer(
-
-      world,
-
-      player,
-
-      movement.directionX,
-
-      movement.directionY,
-
-      movement.strength
-
-    );
   }
 
-  // ------------------------------------------------
-  // Main tactical decision
-  // ------------------------------------------------
+  // ========================================
+  // TACTICAL DECISION MAKING
+  // ========================================
 
   think(
     world,
     player,
     activatePowerup
   ) {
-
-    if (!player.alive) return;
-
     const target = selectTarget(
-
       world,
-
       player,
-
       this.personality,
-
       this.targetId
-
     );
 
     this.targetId =
-
       target?.id ?? null;
 
-    // Survival takes priority over attack.
+    this.dodging = false;
+    this.recovering = false;
 
-    if (this.needsRecovery(world, player)) {
-
-      this.attemptPowerup(
-
+    const desiredClearance =
+      getDesiredClearance(
         world,
+        player
+      );
 
+    const currentClearance =
+      clearance(
+        world.arena,
+        player.x,
+        player.y
+      );
+
+    const projectedX =
+      player.x + player.vx * 0.25;
+
+    const projectedY =
+      player.y + player.vy * 0.25;
+
+    const projectedClearance =
+      clearance(
+        world.arena,
+        projectedX,
+        projectedY
+      );
+
+    const impactSpeed =
+      Math.hypot(
+        player.externalVX ?? 0,
+        player.externalVY ?? 0
+      );
+
+    const threat =
+      A.dodgeProjectiles
+        ? findIncomingThreat(
+            world,
+            player
+          )
+        : null;
+
+    this.lastThreat = threat;
+
+    if (
+      typeof activatePowerup === "function" &&
+      shouldActivatePowerup(
+        world,
         player,
-
         target,
+        threat
+      )
+    ) {
+      activatePowerup(
+        world,
+        player
+      );
+    }
 
-        activatePowerup
+    // Priority 1: avoid elimination.
 
+    const endangered =
+      projectedClearance < 0 ||
+      (
+        currentClearance <
+          desiredClearance * 0.6 &&
+        impactSpeed > 50
+      ) ||
+      getTileRisk(
+        world.arena,
+        player.x,
+        player.y
+      ) > 0;
+
+    if (endangered) {
+      this.recovering = true;
+      this.behavior = "recovering";
+
+      this.destination =
+        findSafePosition(
+          world,
+          player,
+          desiredClearance
+        );
+
+      this.movementTimer = 0;
+
+      return;
+    }
+
+    // Priority 2: evade incoming fire.
+
+    if (
+      threat &&
+      Math.random() <
+        this.difficulty.dodgeProbability
+    ) {
+      this.dodging = true;
+      this.behavior = "dodging";
+
+      const direction = normalize(
+        threat.projectile.vx,
+        threat.projectile.vy
       );
 
-      this.recover(
+      const left = {
+        x: -direction.y,
+        y: direction.x
+      };
 
+      const right = {
+        x: direction.y,
+        y: -direction.x
+      };
+
+      const leftPrediction =
+        predictMotion(
+          world,
+          player,
+          left,
+          1
+        );
+
+      const rightPrediction =
+        predictMotion(
+          world,
+          player,
+          right,
+          1
+        );
+
+      const leftScore =
+        leftPrediction.safe
+          ? leftPrediction.finalClearance -
+            projectileRisk(
+              world,
+              player,
+              leftPrediction
+            )
+          : -Infinity;
+
+      const rightScore =
+        rightPrediction.safe
+          ? rightPrediction.finalClearance -
+            projectileRisk(
+              world,
+              player,
+              rightPrediction
+            )
+          : -Infinity;
+
+      if (
+        leftScore === -Infinity &&
+        rightScore === -Infinity
+      ) {
+        this.destination =
+          findSafePosition(
+            world,
+            player,
+            desiredClearance
+          );
+      } else {
+        const dodge =
+          leftScore >= rightScore
+            ? left
+            : right;
+
+        this.destination = {
+          x: player.x + dodge.x * 100,
+          y: player.y + dodge.y * 100
+        };
+      }
+
+      this.movementTimer = 0;
+
+      return;
+    }
+
+    // Priority 3: contest the power-up.
+
+    if (
+      shouldContestCapsule(
         world,
+        player,
+        this.personality
+      )
+    ) {
+      this.behavior = "contesting";
 
-        player
+      this.destination = {
+        x: world.capsule.x,
+        y: world.capsule.y
+      };
 
+      this.movementTimer = 0;
+
+      return;
+    }
+
+    // Priority 4: maintain combat pressure.
+
+    if (target) {
+      this.behavior = "attacking";
+
+      this.destination =
+        getAttackPosition(
+          world,
+          player,
+          target,
+          this.personality
+        );
+
+      // When already in firing range,
+      // strafe rather than remain stationary.
+
+      if (
+        distance(
+          player,
+          this.destination
+        ) < 25
+      ) {
+        const direction = normalize(
+          target.x - player.x,
+          target.y - player.y
+        );
+
+        const strafe = {
+          x:
+            player.x -
+            direction.y *
+            this.strafeDirection *
+            60,
+
+          y:
+            player.y +
+            direction.x *
+            this.strafeDirection *
+            60
+        };
+
+        if (
+          positionIsSafe(
+            world.arena,
+            strafe.x,
+            strafe.y,
+            player.radius + 5
+          )
+        ) {
+          this.destination = strafe;
+
+          this.behavior = "strafing";
+        }
+      }
+
+      this.movementTimer = 0;
+
+      return;
+    }
+
+    // No active opponent.
+
+    this.behavior = "searching";
+
+    this.destination =
+      findSafePosition(
+        world,
+        player,
+        desiredClearance
       );
 
-      return;
-    }
-
-    // Activate collected power-ups.
-
-    this.attemptPowerup(
-
-      world,
-
-      player,
-
-      target,
-
-      activatePowerup
-
-    );
-
-    // Finish aiming before choosing
-    // another movement action.
-
-    if (this.pendingShot) {
-
-      return;
-    }
-
-    // Contest available power-ups.
-
-    if (
-
-      this.attemptCapsule(
-
-        world,
-
-        player
-
-      )
-
-    ) {
-
-      return;
-    }
-
-    if (!target) {
-
-      this.behavior = "idle";
-
-      return;
-    }
-
-    // Fire when a viable shot exists.
-
-    if (
-
-      this.attemptShot(
-
-        world,
-
-        player,
-
-        target
-
-      )
-
-    ) {
-
-      return;
-    }
-
-    // Otherwise move into a better
-    // attacking position.
-
-    if (
-
-      this.attemptMovement(
-
-        world,
-
-        player,
-
-        target
-
-      )
-
-    ) {
-
-      return;
-    }
-
-    // Maintain directional awareness
-    // while movement is recharging.
-
-    const direction = normalize(
-
-      target.x - player.x,
-
-      target.y - player.y
-
-    );
-
-    setPlayerFacing(
-
-      player,
-
-      direction.x,
-
-      direction.y
-
-    );
-
-    this.behavior = "tracking";
+    this.movementTimer = 0;
   }
 
-  // ------------------------------------------------
-  // Diagnostics
-  // ------------------------------------------------
+  // ========================================
+  // SHORT-INTERVAL MOVEMENT PLANNING
+  // ========================================
+
+  updateMovement(world, player) {
+    if (!this.destination) {
+      this.movement = {
+        x: 0,
+        y: 0,
+        strength: 0
+      };
+
+      return;
+    }
+
+    this.movement =
+      chooseMovement(
+        world,
+        player,
+        this.destination,
+        this.difficulty,
+        this.personality,
+        {
+          recovery: this.recovering,
+          dodge: this.dodging
+        }
+      );
+  }
+
+  // ========================================
+  // DIAGNOSTICS
+  // ========================================
 
   getDebugState() {
-
     return {
-
       playerId: this.playerId,
 
-      difficulty: this.difficultyName,
+      personality:
+        this.personalityName,
+
+      difficulty:
+        this.difficultyName,
 
       behavior: this.behavior,
 
       targetId: this.targetId,
 
-      destination: this.destination
+      destination:
+        this.destination
+          ? { ...this.destination }
+          : null,
 
-        ? { ...this.destination }
+      movement: {
+        ...this.movement
+      },
 
-        : null,
+      recovering: this.recovering,
+      dodging: this.dodging,
 
-      pendingShot: this.pendingShot
-
-        ? { ...this.pendingShot }
-
-        : null,
-
-      reactionTimer: this.reactionTimer
-
+      lastShot: this.lastShot
     };
   }
 }
 
-// --------------------------------------------------
-// AI manager
-// --------------------------------------------------
+// ==========================================
+// AI MANAGER
+// ==========================================
 
 export class AIManager {
 
   constructor(
     difficulty = A.defaultDifficulty
   ) {
-
-    this.difficulty =
-
-      A.difficulties[difficulty]
-
-        ? difficulty
-
-        : A.defaultDifficulty;
+    this.difficulty = difficulty;
 
     this.controllers = [];
+
+    this.destroyed = false;
   }
 
-  // ------------------------------------------------
-  // Create computer opponents
-  // ------------------------------------------------
-
   initialize(players = []) {
-
     this.controllers = [];
 
-    const personalities = [
+    let index = 0;
 
-      PERSONALITIES.aggressive,
-
-      PERSONALITIES.tactical,
-
-      PERSONALITIES.opportunistic
-
-    ];
-
-    const opponents = players.filter(
-
-      player => !player.human
-
-    );
-
-    for (
-
-      let i = 0;
-
-      i < opponents.length;
-
-      i++
-
-    ) {
+    for (const player of players) {
+      if (player.human) {
+        continue;
+      }
 
       const personality =
-
-        personalities[
-
-          i % personalities.length
-
+        PERSONALITY_ORDER[
+          index % PERSONALITY_ORDER.length
         ];
 
       this.controllers.push(
-
         new AIController(
-
-          opponents[i].id,
-
+          player.id,
           this.difficulty,
-
           personality
-
         )
-
       );
-    }
-  }
 
-  // ------------------------------------------------
-  // Update all computer opponents
-  // ------------------------------------------------
+      index++;
+    }
+
+    return this.controllers;
+  }
 
   update(
     world,
     dt,
     activatePowerup = null
   ) {
-
-    if (!world) return;
+    if (
+      this.destroyed ||
+      !world ||
+      !Number.isFinite(dt) ||
+      dt <= 0
+    ) {
+      return;
+    }
 
     for (
-
-      const controller of
-
-      this.controllers
-
+      const controller of this.controllers
     ) {
-
       controller.update(
-
         world,
-
         dt,
-
         activatePowerup
-
       );
     }
   }
 
-  // ------------------------------------------------
-  // Change difficulty
-  // ------------------------------------------------
-
   setDifficulty(difficulty) {
-
-    if (!A.difficulties[difficulty]) {
-
-      return false;
-    }
-
     this.difficulty = difficulty;
 
     for (
-
-      const controller of
-
-      this.controllers
-
+      const controller of this.controllers
     ) {
-
       controller.setDifficulty(
-
         difficulty
-
       );
     }
-
-    return true;
   }
 
-  // ------------------------------------------------
-  // Reset opponent behavior
-  // ------------------------------------------------
-
   reset() {
-
     for (
-
-      const controller of
-
-      this.controllers
-
+      const controller of this.controllers
     ) {
-
       controller.reset();
     }
   }
 
-  // ------------------------------------------------
-  // Diagnostics
-  // ------------------------------------------------
-
   getDebugState() {
-
-    return {
-
-      difficulty: this.difficulty,
-
-      opponents: this.controllers.map(
-
-        controller =>
-
-          controller.getDebugState()
-
-      )
-
-    };
+    return this.controllers.map(
+      controller =>
+        controller.getDebugState()
+    );
   }
 
-  // ------------------------------------------------
-  // Cleanup
-  // ------------------------------------------------
-
   destroy() {
-
     this.controllers = [];
+
+    this.destroyed = true;
   }
 }
 
-// --------------------------------------------------
-// Factory
-// --------------------------------------------------
+// ==========================================
+// FACTORY
+// ==========================================
 
 export function createAI(
-
   players = [],
-
   difficulty = A.defaultDifficulty
-
 ) {
-
-  const manager = new AIManager(
-
-    difficulty
-
-  );
+  const manager =
+    new AIManager(difficulty);
 
   manager.initialize(players);
 
