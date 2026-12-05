@@ -3,10 +3,10 @@
  * RICOCHET
  * Version 0.0.4 - Industrial
  *
+ * Global game configuration.
  * Distance: meters
  * Mass: kilograms
  * Time: seconds
- * Angles: radians unless otherwise specified
  */
 
 export const VERSION = "0.0.4-industrial";
@@ -78,9 +78,11 @@ export const CONFIG = {
         enabled: true,
         initialValue: 0,
         maximumValue: 250,
+
         projectileHit: 12,
         collisionHit: 8,
         heavyCollisionHit: 16,
+
         knockbackPerPercent: 0.01,
         maximumKnockbackMultiplier: 3.5
     },
@@ -109,42 +111,52 @@ export const CONFIG = {
 
     camera: {
 
-        // Projection and cinematic composition
+        // Cinematic perspective projection.
+
         type: "perspective",
 
-        // Degrees above the horizontal plane
-        combatElevation: 30,
+        // Approved combat camera angle.
+        // Degrees above the horizontal plane.
+
+        combatElevation: 15,
         cinematicElevation: 22,
 
-        // Perspective field of view
+        // Perspective lens.
+
         fieldOfView: 35,
         minimumFieldOfView: 20,
         maximumFieldOfView: 65,
 
-        // Combat framing
+        // Combat framing.
+
         combatDistance: 65,
         combatViewHeight: 49,
 
-        // Elimination framing
+        // Elimination framing.
+
         cinematicDistance: 22,
         cinematicViewHeight: 30,
 
-        // Responsive framing
+        // Responsive arena framing.
+
         autoFrameArena: true,
         framingPadding: 1.12,
 
-        // Camera adjustment limits
+        // Camera adjustment limits.
+
         minimumElevation: 15,
         maximumElevation: 85,
 
         minimumDistance: 20,
         maximumDistance: 180,
 
-        // Clipping planes
+        // Clipping planes.
+
         near: 0.1,
         far: 300,
 
-        // Camera transitions
+        // Camera transitions.
+
         transitionDuration: 0.8,
 
         followFinalElimination: true,
@@ -156,6 +168,7 @@ export const CONFIG = {
 
     falling: {
         gravity: 9.81,
+
         preserveHorizontalMomentum: true,
         preserveAngularMomentum: true,
 
@@ -170,6 +183,7 @@ export const CONFIG = {
 
     contraction: {
         enabled: true,
+
         startTime: 15,
         accelerationTime: 30,
         finalPhaseTime: 45,
@@ -180,6 +194,7 @@ export const CONFIG = {
         finalPhaseScale: 0.32,
 
         warningDuration: 3,
+
         shiftingCenter: true,
         maximumCenterShift: 4.25,
 
@@ -190,6 +205,7 @@ export const CONFIG = {
         playerCount: 4,
         rounds: 5,
         countdownDuration: 3,
+
         pointsByPlacement: [3, 2, 1, 0],
 
         sameArenaEveryRound: true,
@@ -262,6 +278,7 @@ export const CONFIG = {
 
     audio: {
         enabled: true,
+
         masterVolume: 0.65,
         effectsVolume: 0.8,
         environmentVolume: 0.3,
@@ -288,11 +305,14 @@ export const CONFIG = {
 
     debug: {
         enabled: true,
+
         showFPS: true,
         showCameraControls: true,
         showPhysicsControls: true,
+
         showCollisionGeometry: false,
         showVelocityVectors: false,
+
         allowTestElimination: true
     }
 };
