@@ -1,11 +1,7 @@
 /**
  * RICOCHET
- * Physics Engine
- * Version: 0.0.2
- *
- * Fixed-timestep movement, collisions,
- * projectiles, recoil, edge protection,
- * persistent facing and physical capsules.
+ * Physics and Combat Engine
+ * Version: 0.0.3
  */
 
 import { CONFIG } from "./config.js";
@@ -13,207 +9,113 @@ import { CONFIG } from "./config.js";
 import {
   isOnPlatform,
   distanceToEdge,
-  closestPointOnSegment
+  closestPointOnSegment,
+  getInwardDirection
 } from "./arenas.js";
 
 const P = CONFIG.player;
+const M = CONFIG.movement;
 const B = CONFIG.projectile;
-const S = CONFIG.simulation;
-const C = CONFIG.powerups;
-const R = CONFIG.rendering;
+const I = CONFIG.instability;
+const R = CONFIG.ricochet;
+const C = CONFIG.contraction;
+const U = CONFIG.powerups;
 
 const EPSILON = 0.000001;
 
-const EDGE = Object.freeze({
+// ==========================================
+// VECTOR UTILITIES
+// ==========================================
 
-  // Minimum supported portion of a ball.
-  supportFraction: 0.35,
-
-  // External momentum below this threshold
-  // no longer permits a competitive ring-out.
-  minimumExternalSpeed: 8,
-
-  // Minimum outward impact speed.
-  minimumKnockoutSpeed: 12,
-
-  // Accuracy of edge boundary searches.
-  searchIterations: 14,
-
-  // Maximum collision correction per pass.
-  maximumCorrection: 20
-
-});
-
-// --------------------------------------------------
-// Mathematical utilities
-// --------------------------------------------------
-
-export function clamp(value, minimum, maximum) {
-
-  return Math.max(
-    minimum,
-    Math.min(maximum, value)
-  );
+export function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
 }
 
 export function magnitude(x, y) {
-
   return Math.hypot(x, y);
 }
 
 export function normalize(x, y) {
-
-  const length = magnitude(x, y);
+  const length = Math.hypot(x, y);
 
   if (length < EPSILON) {
-
     return { x: 0, y: 0 };
   }
 
   return {
-
     x: x / length,
     y: y / length
-
   };
 }
 
 export function distance(a, b) {
-
-  return magnitude(
-    b.x - a.x,
-    b.y - a.y
+  return Math.hypot(
+    a.x - b.x,
+    a.y - b.y
   );
 }
 
 export function rotateVector(x, y, angle) {
-
   const cosine = Math.cos(angle);
   const sine = Math.sin(angle);
 
   return {
-
     x: x * cosine - y * sine,
     y: x * sine + y * cosine
-
   };
 }
 
 export function limitSpeed(body, maximum) {
-
-  const speed = magnitude(
+  const speed = Math.hypot(
     body.vx,
     body.vy
   );
 
-  if (
-    speed > maximum &&
-    speed > EPSILON
-  ) {
+  if (speed > maximum && speed > EPSILON) {
+    const ratio = maximum / speed;
 
-    const scale = maximum / speed;
-
-    body.vx *= scale;
-    body.vy *= scale;
-
-    if (body.externalVX !== undefined) {
-
-      body.externalVX *= scale;
-      body.externalVY *= scale;
-    }
+    body.vx *= ratio;
+    body.vy *= ratio;
   }
 }
 
-// --------------------------------------------------
-// Persistent directional facing
-// --------------------------------------------------
+function limitVector(x, y, maximum) {
+  const speed = Math.hypot(x, y);
 
-export function setPlayerFacing(
-  player,
-  directionX,
-  directionY
-) {
-
-  if (
-    !player ||
-    !player.alive ||
-    !Number.isFinite(directionX) ||
-    !Number.isFinite(directionY)
-  ) {
-    return false;
+  if (speed <= maximum || speed < EPSILON) {
+    return { x, y };
   }
 
-  const direction = normalize(
-    directionX,
-    directionY
-  );
+  const ratio = maximum / speed;
 
-  if (
-    magnitude(
-      direction.x,
-      direction.y
-    ) < EPSILON
-  ) {
-    return false;
-  }
-
-  player.facingX = direction.x;
-  player.facingY = direction.y;
-
-  player.facingAngle = Math.atan2(
-    direction.y,
-    direction.x
-  );
-
-  return true;
+  return {
+    x: x * ratio,
+    y: y * ratio
+  };
 }
 
-export function getPlayerFacing(player) {
-
-  const direction = normalize(
-
-    player?.facingX ?? 0,
-
-    player?.facingY ?? 1
-
+function isValidVector(x, y) {
+  return (
+    Number.isFinite(x) &&
+    Number.isFinite(y)
   );
-
-  if (
-    magnitude(
-      direction.x,
-      direction.y
-    ) < EPSILON
-  ) {
-
-    return { x: 0, y: 1 };
-  }
-
-  return direction;
 }
 
-// --------------------------------------------------
-// Player creation
-// --------------------------------------------------
+// ==========================================
+// PLAYER CREATION
+// ==========================================
 
-export function createPlayer(
-  identity,
-  spawn
-) {
-
+export function createPlayer(identity, spawn) {
   const facing = normalize(
-
     CONFIG.world.centerX - spawn.x,
-
     CONFIG.world.centerY - spawn.y
-
   );
 
   return {
-
     id: identity.id,
     name: identity.name,
     color: identity.color,
-    human: identity.human,
+    human: Boolean(identity.human),
 
     x: spawn.x,
     y: spawn.y,
@@ -221,12 +123,18 @@ export function createPlayer(
     vx: 0,
     vy: 0,
 
-    // Momentum received from external impacts.
+    driveVX: 0,
+    driveVY: 0,
+
     externalVX: 0,
     externalVY: 0,
 
-    facingX: facing.x,
-    facingY: facing.y,
+    inputX: 0,
+    inputY: 0,
+    inputStrength: 0,
+
+    facingX: facing.x || 0,
+    facingY: facing.y || 0,
 
     facingAngle: Math.atan2(
       facing.y,
@@ -248,6 +156,13 @@ export function createPlayer(
     lastHitBy: null,
     lastHitTime: -Infinity,
 
+    instability: I.initialValue,
+
+    impactRecovery: 0,
+    stationaryTime: 0,
+
+    edgeProtected: false,
+
     impulseCooldown: 0,
     fireCooldown: 0,
 
@@ -261,76 +176,59 @@ export function createPlayer(
     powerupTime: 0,
 
     shieldHits: 0,
+
     cooldownMultiplier: 1,
+    accelerationMultiplier: 1,
+    speedMultiplier: 1,
 
     projectileBounces: B.maxBounces,
 
-    edgeProtected: false,
-
     fallTime: 0,
-
     trail: [],
 
     score: 0,
-    placement: null
+    placement: null,
 
+    shotsFired: 0,
+    shotsHit: 0,
+    bankShots: 0,
+    knockouts: 0
   };
 }
 
-// --------------------------------------------------
-// Physics world
-// --------------------------------------------------
+// ==========================================
+// WORLD CREATION
+// ==========================================
 
-export function createPhysicsWorld(
-  arena,
-  players
-) {
-
+export function createPhysicsWorld(arena, players) {
   return {
-
     arena,
-    players,
+    previousArena: arena,
 
+    players,
     projectiles: [],
 
     capsule: null,
 
     time: 0,
-
     nextProjectileId: 1,
 
     events: [],
-
     eliminationOrder: [],
 
-    previousArena: arena
-
+    collisionDamageTimes: new Map()
   };
 }
 
-// --------------------------------------------------
-// Event management
-// --------------------------------------------------
-
-export function emitEvent(
-  world,
-  type,
-  data = {}
-) {
-
+export function emitEvent(world, type, data = {}) {
   world.events.push({
-
     type,
-
     time: world.time,
-
     ...data
-
   });
 }
 
 export function drainEvents(world) {
-
   const events = world.events;
 
   world.events = [];
@@ -338,90 +236,373 @@ export function drainEvents(world) {
   return events;
 }
 
-// --------------------------------------------------
-// Impulse management
-// --------------------------------------------------
+export function getSurvivors(world) {
+  return world.players.filter(
+    player => player.alive
+  );
+}
 
-export function applyImpulse(
-  body,
-  impulseX,
-  impulseY
-) {
+function getPlayer(world, id) {
+  return world.players.find(
+    player => player.id === id
+  );
+}
+
+// ==========================================
+// FACING AND MOVEMENT INPUT
+// ==========================================
+
+export function setPlayerFacing(player, x, y) {
+  if (!isValidVector(x, y)) {
+    return false;
+  }
+
+  const direction = normalize(x, y);
 
   if (
-    !body ||
-    !Number.isFinite(impulseX) ||
-    !Number.isFinite(impulseY) ||
+    direction.x === 0 &&
+    direction.y === 0
+  ) {
+    return false;
+  }
+
+  player.facingX = direction.x;
+  player.facingY = direction.y;
+
+  player.facingAngle = Math.atan2(
+    direction.y,
+    direction.x
+  );
+
+  return true;
+}
+
+export function getPlayerFacing(player) {
+  const direction = normalize(
+    player.facingX ?? 0,
+    player.facingY ?? -1
+  );
+
+  if (
+    direction.x === 0 &&
+    direction.y === 0
+  ) {
+    return { x: 0, y: -1 };
+  }
+
+  return direction;
+}
+
+export function setMovementInput(
+  player,
+  x,
+  y,
+  strength = null
+) {
+  if (
+    !player?.alive ||
+    !isValidVector(x, y)
+  ) {
+    return false;
+  }
+
+  const length = Math.hypot(x, y);
+
+  const amount = clamp(
+    strength === null ? length : strength,
+    0,
+    1
+  );
+
+  if (
+    length < EPSILON ||
+    amount < M.minimumInput
+  ) {
+    clearMovementInput(player);
+
+    return false;
+  }
+
+  const direction = normalize(x, y);
+
+  player.inputX = direction.x;
+  player.inputY = direction.y;
+  player.inputStrength = amount;
+
+  if (M.facingFollowsInput) {
+    setPlayerFacing(
+      player,
+      direction.x,
+      direction.y
+    );
+  }
+
+  return true;
+}
+
+export function clearMovementInput(player) {
+  if (!player) return;
+
+  player.inputX = 0;
+  player.inputY = 0;
+  player.inputStrength = 0;
+}
+
+export function stopPlayerMovement(player) {
+  clearMovementInput(player);
+
+  player.driveVX = 0;
+  player.driveVY = 0;
+
+  synchronizeVelocity(player);
+}
+
+function synchronizeVelocity(player) {
+  player.vx =
+    player.driveVX +
+    player.externalVX;
+
+  player.vy =
+    player.driveVY +
+    player.externalVY;
+}
+
+function limitPlayerVelocity(player) {
+  const speed = Math.hypot(
+    player.vx,
+    player.vy
+  );
+
+  if (
+    speed > M.maximumTotalSpeed &&
+    speed > EPSILON
+  ) {
+    const ratio =
+      M.maximumTotalSpeed / speed;
+
+    player.driveVX *= ratio;
+    player.driveVY *= ratio;
+
+    player.externalVX *= ratio;
+    player.externalVY *= ratio;
+
+    synchronizeVelocity(player);
+  }
+}
+
+// ==========================================
+// INSTABILITY
+// ==========================================
+
+export function getInstabilityMultiplier(player) {
+  if (!I.enabled) {
+    return 1;
+  }
+
+  return clamp(
+    1 +
+      (player.instability ?? 0) *
+      I.knockbackPerPercent,
+
+    1,
+    I.maximumKnockbackMultiplier
+  );
+}
+
+export function addInstability(
+  world,
+  player,
+  amount,
+  attackerId = null
+) {
+  if (
+    !I.enabled ||
+    !player.alive ||
+    !Number.isFinite(amount) ||
+    amount <= 0
+  ) {
+    return 0;
+  }
+
+  const previous =
+    player.instability ?? 0;
+
+  player.instability = clamp(
+    previous + amount,
+    0,
+    I.maximumValue
+  );
+
+  const added =
+    player.instability - previous;
+
+  if (added > 0) {
+    emitEvent(world, "instability", {
+      playerId: player.id,
+      attackerId,
+
+      amount: added,
+      instability: player.instability,
+
+      x: player.x,
+      y: player.y
+    });
+  }
+
+  return added;
+}
+
+// ==========================================
+// IMPULSES AND KNOCKBACK
+// ==========================================
+
+export function applyImpulse(body, ix, iy) {
+  if (
+    !isValidVector(ix, iy) ||
     !Number.isFinite(body.mass) ||
     body.mass <= EPSILON
   ) {
     return false;
   }
 
-  body.vx += impulseX / body.mass;
-  body.vy += impulseY / body.mass;
+  if (
+    Number.isFinite(body.externalVX) &&
+    Number.isFinite(body.driveVX)
+  ) {
+    body.driveVX += ix / body.mass;
+    body.driveVY += iy / body.mass;
+
+    synchronizeVelocity(body);
+    limitPlayerVelocity(body);
+  } else {
+    body.vx += ix / body.mass;
+    body.vy += iy / body.mass;
+  }
 
   return true;
 }
 
-function recordExternalVelocity(
+function applyExternalImpulse(
   player,
-  velocityX,
-  velocityY
+  ix,
+  iy
 ) {
-
-  player.externalVX =
-    (player.externalVX ?? 0) + velocityX;
-
-  player.externalVY =
-    (player.externalVY ?? 0) + velocityY;
-}
-
-export function applyExternalImpulse(
-  world,
-  player,
-  impulseX,
-  impulseY,
-  attackerId = null
-) {
-
-  if (!player.alive) return false;
-
-  if (!applyImpulse(
-    player,
-    impulseX,
-    impulseY
-  )) {
+  if (
+    !isValidVector(ix, iy) ||
+    player.mass <= EPSILON
+  ) {
     return false;
   }
 
-  recordExternalVelocity(
+  player.externalVX += ix / player.mass;
+  player.externalVY += iy / player.mass;
 
-    player,
-
-    impulseX / player.mass,
-
-    impulseY / player.mass
-
+  const limited = limitVector(
+    player.externalVX,
+    player.externalVY,
+    P.maximumImpactSpeed
   );
 
-  if (
-    attackerId !== null &&
-    attackerId !== player.id
-  ) {
+  player.externalVX = limited.x;
+  player.externalVY = limited.y;
 
-    player.lastHitBy = attackerId;
-    player.lastHitTime = world.time;
-  }
+  player.impactRecovery =
+    M.impactRecoveryDuration;
 
-  limitSpeed(player, P.maxSpeed);
+  synchronizeVelocity(player);
+  limitPlayerVelocity(player);
 
   return true;
 }
 
-// --------------------------------------------------
-// Player-controlled movement
-// --------------------------------------------------
+function recordHit(world, player, attackerId) {
+  if (
+    attackerId === null ||
+    attackerId === undefined ||
+    attackerId === player.id
+  ) {
+    return;
+  }
+
+  player.lastHitBy = attackerId;
+  player.lastHitTime = world.time;
+}
+
+function absorbShield(world, player) {
+  if (player.shieldHits <= 0) {
+    return false;
+  }
+
+  player.shieldHits--;
+
+  if (
+    player.shieldHits <= 0 &&
+    player.activePowerup === "shield"
+  ) {
+    player.activePowerup = null;
+    player.powerupTime = 0;
+  }
+
+  emitEvent(world, "shield", {
+    playerId: player.id,
+    x: player.x,
+    y: player.y
+  });
+
+  return true;
+}
+
+export function applyKnockback(
+  world,
+  player,
+  ix,
+  iy,
+  attackerId = null,
+  instabilityAmount = 0
+) {
+  if (
+    !player.alive ||
+    !isValidVector(ix, iy)
+  ) {
+    return false;
+  }
+
+  if (player.protection > 0) {
+    return false;
+  }
+
+  if (absorbShield(world, player)) {
+    return false;
+  }
+
+  const multiplier =
+    getInstabilityMultiplier(player);
+
+  applyExternalImpulse(
+    player,
+    ix * multiplier,
+    iy * multiplier
+  );
+
+  recordHit(
+    world,
+    player,
+    attackerId
+  );
+
+  addInstability(
+    world,
+    player,
+    instabilityAmount,
+    attackerId
+  );
+
+  return true;
+}
+
+// ==========================================
+// LEGACY MOVEMENT COMPATIBILITY
+// ==========================================
 
 export function launchPlayer(
   world,
@@ -430,296 +611,170 @@ export function launchPlayer(
   directionY,
   strength = 1
 ) {
-
   if (
-    !player ||
     !player.alive ||
     !Number.isFinite(strength)
   ) {
     return false;
   }
 
-  const direction = normalize(
+  return setMovementInput(
+    player,
     directionX,
-    directionY
+    directionY,
+    strength
+  );
+}
+
+// ==========================================
+// CONTINUOUS ACCELERATION
+// ==========================================
+
+function updateDriveVelocity(player, dt) {
+  const active =
+    player.inputStrength >= M.minimumInput;
+
+  let acceleration =
+    M.acceleration;
+
+  let maximumSpeed =
+    M.maximumDriveSpeed;
+
+  if (player.activePowerup === "turbo") {
+    acceleration *=
+      U.types.turbo.accelerationMultiplier;
+
+    maximumSpeed *=
+      U.types.turbo.speedMultiplier;
+  }
+
+  if (player.impactRecovery > 0) {
+    acceleration *=
+      M.impactControlReduction;
+  }
+
+  const friction = active
+    ? M.activeFriction
+    : M.coastFriction;
+
+  const damping = Math.exp(
+    -friction * dt
   );
 
+  player.driveVX *= damping;
+  player.driveVY *= damping;
+
+  if (active) {
+    const strength = Math.pow(
+      player.inputStrength,
+      M.responseExponent
+    );
+
+    player.driveVX +=
+      player.inputX *
+      acceleration *
+      strength *
+      dt;
+
+    player.driveVY +=
+      player.inputY *
+      acceleration *
+      strength *
+      dt;
+  }
+
+  const limited = limitVector(
+    player.driveVX,
+    player.driveVY,
+    maximumSpeed
+  );
+
+  player.driveVX = limited.x;
+  player.driveVY = limited.y;
+
   if (
-    !Number.isFinite(direction.x) ||
-    !Number.isFinite(direction.y) ||
-    magnitude(
-      direction.x,
-      direction.y
-    ) < EPSILON
+    !active &&
+    Math.hypot(
+      player.driveVX,
+      player.driveVY
+    ) < P.minimumSpeed
+  ) {
+    player.driveVX = 0;
+    player.driveVY = 0;
+  }
+}
+
+function updateExternalVelocity(
+  player,
+  arena,
+  dt
+) {
+  const friction =
+    M.impactFriction *
+    (arena.frictionMultiplier ?? 1);
+
+  const damping = Math.exp(
+    -friction * dt
+  );
+
+  player.externalVX *= damping;
+  player.externalVY *= damping;
+
+  if (
+    Math.hypot(
+      player.externalVX,
+      player.externalVY
+    ) < P.minimumSpeed
+  ) {
+    player.externalVX = 0;
+    player.externalVY = 0;
+  }
+}
+
+// ==========================================
+// EDGE PROTECTION
+// ==========================================
+
+function edgeProtectionEnabled(arena) {
+  if (!M.edgeProtectionEnabled) {
+    return false;
+  }
+
+  if (
+    arena.contracting &&
+    C.disableEdgeProtection
   ) {
     return false;
   }
 
-  // Facing can change even when movement
-  // is still recharging.
-
-  setPlayerFacing(
-
-    player,
-
-    direction.x,
-
-    direction.y
-
-  );
-
-  if (player.impulseCooldown > 0) {
-    return false;
-  }
-
-  const power = clamp(
-
-    strength,
-
-    P.minimumImpulse,
-
-    1
-
-  );
-
-  const impulse =
-    P.impulseStrength * power;
-
-  applyImpulse(
-
-    player,
-
-    direction.x * impulse,
-
-    direction.y * impulse
-
-  );
-
-  limitSpeed(
-    player,
-    P.maxSpeed
-  );
-
-  player.impulseCooldown =
-
-    P.impulseCooldown *
-
-    player.cooldownMultiplier;
-
-  emitEvent(world, "launch", {
-
-    playerId: player.id,
-
-    x: player.x,
-    y: player.y
-
-  });
-
   return true;
 }
 
-// --------------------------------------------------
-// Platform edge protection
-// --------------------------------------------------
-
-function supportedPosition(
+function movementPositionAllowed(
   arena,
-  player,
   x,
-  y
+  y,
+  clearance
 ) {
-
   if (!isOnPlatform(arena, x, y)) {
     return false;
   }
 
   return (
-
+    clearance <= 0 ||
     distanceToEdge(arena, x, y) >=
-
-    player.radius * EDGE.supportFraction
-
+      clearance - EPSILON
   );
 }
 
-function signedClearance(arena, x, y) {
-
-  if (!isOnPlatform(arena, x, y)) {
-    return -1;
-  }
-
-  return distanceToEdge(arena, x, y);
-}
-
-function inwardDirection(
-  arena,
-  x,
-  y,
-  fallbackX = 0,
-  fallbackY = 0
-) {
-
-  let best = null;
-  let bestClearance = -Infinity;
-
-  const probe = 3;
-
-  for (let i = 0; i < 16; i++) {
-
-    const angle = i * Math.PI / 8;
-
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-
-    const clearance = signedClearance(
-
-      arena,
-
-      x + dx * probe,
-
-      y + dy * probe
-
-    );
-
-    if (clearance > bestClearance) {
-
-      bestClearance = clearance;
-
-      best = { x: dx, y: dy };
-    }
-  }
-
-  if (best && bestClearance >= 0) {
-    return best;
-  }
-
-  return normalize(
-    fallbackX,
-    fallbackY
-  );
-}
-
-function findSupportedBoundary(
+function protectedDisplacement(
   arena,
   player,
-  startX,
-  startY,
-  endX,
-  endY
+  dx,
+  dy
 ) {
-
-  let low = 0;
-  let high = 1;
-
-  for (
-    let i = 0;
-    i < EDGE.searchIterations;
-    i++
-  ) {
-
-    const middle = (low + high) / 2;
-
-    const x =
-
-      startX +
-
-      (endX - startX) * middle;
-
-    const y =
-
-      startY +
-
-      (endY - startY) * middle;
-
-    if (
-      supportedPosition(
-        arena,
-        player,
-        x,
-        y
-      )
-    ) {
-
-      low = middle;
-
-    } else {
-
-      high = middle;
-    }
-  }
-
-  return {
-
-    x: startX + (endX - startX) * low,
-
-    y: startY + (endY - startY) * low
-
-  };
-}
-
-function removeOutwardVelocity(
-  player,
-  inward
-) {
-
-  const totalProjection =
-
-    player.vx * inward.x +
-
-    player.vy * inward.y;
-
-  if (totalProjection < 0) {
-
-    player.vx -=
-      totalProjection * inward.x;
-
-    player.vy -=
-      totalProjection * inward.y;
-  }
-
-  const externalProjection =
-
-    player.externalVX * inward.x +
-
-    player.externalVY * inward.y;
-
-  if (externalProjection < 0) {
-
-    player.externalVX -=
-      externalProjection * inward.x;
-
-    player.externalVY -=
-      externalProjection * inward.y;
-  }
-}
-
-function constrainPlayerMovement(
-  world,
-  player,
-  startX,
-  startY
-) {
-
-  const arena = world.arena;
-
-  if (!player.alive) return;
-
-  if (
-    supportedPosition(
-      arena,
-      player,
-      player.x,
-      player.y
-    )
-  ) {
-
-    player.edgeProtected = false;
-
-    return;
-  }
-
-  // A player overtaken by sudden death
-  // is not rescued by edge protection.
+  const startX = player.x;
+  const startY = player.y;
 
   if (
     !isOnPlatform(
@@ -731,133 +786,232 @@ function constrainPlayerMovement(
     return;
   }
 
-  const inward = inwardDirection(
+  const currentClearance =
+    distanceToEdge(
+      arena,
+      startX,
+      startY
+    );
 
-    arena,
+  const desiredClearance =
+    player.radius +
+    M.edgeSafetyMargin;
 
-    startX,
-    startY,
-
-    startX - player.x,
-    startY - player.y
-
+  const clearance = Math.min(
+    currentClearance,
+    desiredClearance
   );
 
-  const outwardExternalSpeed = -(
+  const targetX = startX + dx;
+  const targetY = startY + dy;
 
-    player.externalVX * inward.x +
-
-    player.externalVY * inward.y
-
-  );
-
-  const outwardTotalSpeed = -(
-
-    player.vx * inward.x +
-
-    player.vy * inward.y
-
-  );
-
-  // Only sufficient outward momentum
-  // received from an external impact
-  // can bypass the soft edge protection.
-
-  const competitiveKnockout =
-
-    outwardExternalSpeed >=
-      EDGE.minimumKnockoutSpeed &&
-
-    outwardTotalSpeed > 0;
-
-  if (competitiveKnockout) {
-
-    player.edgeProtected = false;
+  if (
+    movementPositionAllowed(
+      arena,
+      targetX,
+      targetY,
+      clearance
+    )
+  ) {
+    player.x = targetX;
+    player.y = targetY;
 
     return;
   }
 
-  if (
-    supportedPosition(
-      arena,
-      player,
-      startX,
-      startY
-    )
-  ) {
+  player.edgeProtected = true;
 
-    const boundary = findSupportedBoundary(
+  let low = 0;
+  let high = 1;
 
-      arena,
+  for (let i = 0; i < 12; i++) {
+    const middle = (low + high) / 2;
 
-      player,
-
-      startX,
-      startY,
-
-      player.x,
-      player.y
-
-    );
-
-    player.x = boundary.x;
-    player.y = boundary.y;
-
-  } else {
-
-    // Permit movement back toward safety
-    // when a player is already near an edge.
-
-    const previousClearance = signedClearance(
-
-      arena,
-      startX,
-      startY
-
-    );
-
-    const currentClearance = signedClearance(
-
-      arena,
-      player.x,
-      player.y
-
-    );
-
-    if (currentClearance > previousClearance) {
-
-      player.edgeProtected = false;
-
-      return;
+    if (
+      movementPositionAllowed(
+        arena,
+        startX + dx * middle,
+        startY + dy * middle,
+        clearance
+      )
+    ) {
+      low = middle;
+    } else {
+      high = middle;
     }
-
-    player.x = startX;
-    player.y = startY;
   }
 
-  removeOutwardVelocity(
-    player,
-    inward
+  player.x = startX + dx * low;
+  player.y = startY + dy * low;
+
+  const inward = getInwardDirection(
+    arena,
+    player.x,
+    player.y
   );
 
-  if (!player.edgeProtected) {
+  const normalVelocity =
+    player.driveVX * inward.x +
+    player.driveVY * inward.y;
 
-    emitEvent(world, "edgeProtected", {
+  if (normalVelocity < 0) {
+    player.driveVX -=
+      normalVelocity * inward.x;
 
-      playerId: player.id,
-
-      x: player.x,
-      y: player.y
-
-    });
+    player.driveVY -=
+      normalVelocity * inward.y;
   }
 
-  player.edgeProtected = true;
+  if (M.boundarySlideEnabled) {
+    const remaining = 1 - low;
+
+    const slideX =
+      player.x +
+      (
+        dx -
+        (dx * inward.x + dy * inward.y) *
+        inward.x
+      ) * remaining;
+
+    const slideY =
+      player.y +
+      (
+        dy -
+        (dx * inward.x + dy * inward.y) *
+        inward.y
+      ) * remaining;
+
+    if (
+      movementPositionAllowed(
+        arena,
+        slideX,
+        slideY,
+        clearance
+      )
+    ) {
+      player.x = slideX;
+      player.y = slideY;
+    }
+  }
 }
 
-// --------------------------------------------------
-// Projectile creation
-// --------------------------------------------------
+function movePlayer(world, player, dt) {
+  const arena = world.arena;
+
+  player.edgeProtected = false;
+
+  if (
+    !isOnPlatform(
+      arena,
+      player.x,
+      player.y
+    )
+  ) {
+    eliminatePlayer(world, player);
+
+    return;
+  }
+
+  updateDriveVelocity(player, dt);
+
+  updateExternalVelocity(
+    player,
+    arena,
+    dt
+  );
+
+  synchronizeVelocity(player);
+  limitPlayerVelocity(player);
+
+  const driveX = player.driveVX * dt;
+  const driveY = player.driveVY * dt;
+
+  if (
+    edgeProtectionEnabled(arena) &&
+    M.protectSelfMovement
+  ) {
+    protectedDisplacement(
+      arena,
+      player,
+      driveX,
+      driveY
+    );
+  } else {
+    player.x += driveX;
+    player.y += driveY;
+  }
+
+  // External momentum is deliberately
+  // not protected by the platform edge.
+
+  player.x += player.externalVX * dt;
+  player.y += player.externalVY * dt;
+
+  synchronizeVelocity(player);
+
+  if (
+    !isOnPlatform(
+      arena,
+      player.x,
+      player.y
+    )
+  ) {
+    eliminatePlayer(world, player);
+  }
+}
+
+// ==========================================
+// AMMUNITION
+// ==========================================
+
+function rechargeAmmo(player, amount) {
+  if (player.ammo >= B.maxAmmo) {
+    player.ammoRecharge = 0;
+
+    return;
+  }
+
+  player.ammoRecharge += amount;
+
+  while (
+    player.ammoRecharge >=
+      B.ammoRechargeInterval &&
+    player.ammo < B.maxAmmo
+  ) {
+    player.ammo++;
+
+    player.ammoRecharge -=
+      B.ammoRechargeInterval;
+  }
+
+  if (player.ammo >= B.maxAmmo) {
+    player.ammoRecharge = 0;
+  }
+}
+
+function rewardSuccessfulHit(
+  player,
+  bounces = 0
+) {
+  if (!player?.alive) {
+    return;
+  }
+
+  let bonus =
+    B.successfulHitRechargeBonus;
+
+  if (R.enabled && bounces > 0) {
+    bonus +=
+      bounces *
+      R.rechargeBonusPerBounce;
+  }
+
+  rechargeAmmo(player, bonus);
+}
+
+// ==========================================
+// PROJECTILE CREATION
+// ==========================================
 
 function createProjectile(
   world,
@@ -865,28 +1019,26 @@ function createProjectile(
   directionX,
   directionY
 ) {
+  const direction = normalize(
+    directionX,
+    directionY
+  );
 
   const offset =
-
     player.radius +
-
     B.radius +
-
     2;
 
   return {
-
     id: world.nextProjectileId++,
 
     ownerId: player.id,
 
-    x: player.x + directionX * offset,
+    x: player.x + direction.x * offset,
+    y: player.y + direction.y * offset,
 
-    y: player.y + directionY * offset,
-
-    vx: directionX * B.speed + player.vx,
-
-    vy: directionY * B.speed + player.vy,
+    vx: direction.x * B.speed,
+    vy: direction.y * B.speed,
 
     radius: B.radius,
     mass: B.mass,
@@ -902,14 +1054,12 @@ function createProjectile(
       player.projectileBounces ??
       B.maxBounces,
 
-    trail: []
+    trail: [],
 
+    lastBarrier: null,
+    bounceCooldown: 0
   };
 }
-
-// --------------------------------------------------
-// Directional firing
-// --------------------------------------------------
 
 export function fireProjectile(
   world,
@@ -917,976 +1067,919 @@ export function fireProjectile(
   directionX,
   directionY
 ) {
-
   if (
-    !player ||
-    !player.alive ||
-    player.fireCooldown > 0 ||
-    player.ammo < 1
+    !player?.alive ||
+    player.fireCooldown > EPSILON ||
+    player.ammo <= 0 ||
+    !isValidVector(
+      directionX,
+      directionY
+    )
   ) {
     return false;
   }
 
-  let direction;
+  const direction = normalize(
+    directionX,
+    directionY
+  );
 
   if (
-
-    Number.isFinite(directionX) &&
-
-    Number.isFinite(directionY)
-
-  ) {
-
-    direction = normalize(
-      directionX,
-      directionY
-    );
-
-  } else {
-
-    direction = getPlayerFacing(player);
-  }
-
-  if (
-    magnitude(
-      direction.x,
-      direction.y
-    ) < EPSILON
+    direction.x === 0 &&
+    direction.y === 0
   ) {
     return false;
   }
 
   const multishot =
-
     player.activePowerup === "multishot";
 
   const count = multishot
-
-    ? C.types.multishot.projectileCount
-
+    ? U.types.multishot.projectileCount
     : 1;
 
   if (
-
     world.projectiles.length + count >
-
-    S.maxProjectiles
-
+    CONFIG.simulation.maxProjectiles
   ) {
     return false;
   }
 
   setPlayerFacing(
-
     player,
-
     direction.x,
-
     direction.y
-
   );
-
-  const spread = multishot
-
-    ? C.types.multishot.spreadAngle
-
-    : 0;
 
   for (let i = 0; i < count; i++) {
-
-    const angle =
-
-      (i - (count - 1) / 2) *
-
-      spread;
+    const angle = multishot
+      ? (
+          i - (count - 1) / 2
+        ) * U.types.multishot.spreadAngle
+      : 0;
 
     const shot = rotateVector(
-
       direction.x,
-
       direction.y,
-
       angle
-
     );
 
-    world.projectiles.push(
-
-      createProjectile(
-
-        world,
-
-        player,
-
-        shot.x,
-
-        shot.y
-
-      )
-
+    const projectile = createProjectile(
+      world,
+      player,
+      shot.x,
+      shot.y
     );
+
+    // Start at the player's center if
+    // the muzzle overlaps an obstacle.
+
+    for (const wall of world.arena.barriers) {
+      const closest = closestPointOnSegment(
+        projectile.x,
+        projectile.y,
+        wall.x1,
+        wall.y1,
+        wall.x2,
+        wall.y2
+      );
+
+      if (
+        Math.hypot(
+          projectile.x - closest.x,
+          projectile.y - closest.y
+        ) <
+        projectile.radius +
+        wall.thickness / 2
+      ) {
+        projectile.x = player.x;
+        projectile.y = player.y;
+
+        break;
+      }
+    }
+
+    world.projectiles.push(projectile);
   }
 
-  // Recoil is self-generated momentum.
-  // It does not grant ring-out permission.
+  // Recoil belongs to self-controlled
+  // momentum, not opponent knockback.
 
   applyImpulse(
-
     player,
-
     -direction.x * B.recoilStrength,
-
     -direction.y * B.recoilStrength
-
   );
-
-  limitSpeed(player, P.maxSpeed);
 
   player.ammo--;
 
   player.fireCooldown =
-
     B.fireCooldown *
-
     player.cooldownMultiplier;
 
-  emitEvent(world, "fire", {
+  player.shotsFired++;
 
+  emitEvent(world, "fire", {
     playerId: player.id,
 
     x: player.x,
-    y: player.y
+    y: player.y,
 
+    directionX: direction.x,
+    directionY: direction.y,
+
+    multishot
   });
 
   return true;
 }
 
-export function fireForward(
-  world,
-  player
-) {
-
-  const facing = getPlayerFacing(player);
+export function fireForward(world, player) {
+  const direction =
+    getPlayerFacing(player);
 
   return fireProjectile(
-
     world,
-
     player,
-
-    facing.x,
-
-    facing.y
-
+    direction.x,
+    direction.y
   );
 }
 
-// --------------------------------------------------
-// Circle collision resolution
-// --------------------------------------------------
+// ==========================================
+// CIRCLE COLLISION SOLVER
+// ==========================================
 
 export function resolveCircleCollision(
   a,
   b,
   restitution = P.restitution
 ) {
-
   let dx = b.x - a.x;
   let dy = b.y - a.y;
 
-  let length = magnitude(dx, dy);
+  let length = Math.hypot(dx, dy);
 
   const combinedRadius =
-
     a.radius + b.radius;
 
   if (length >= combinedRadius) {
     return 0;
   }
 
+  let nx;
+  let ny;
+
   if (length < EPSILON) {
+    const relative = normalize(
+      a.vx - b.vx,
+      a.vy - b.vy
+    );
 
-    dx = 1;
-    dy = 0;
+    nx = relative.x || 1;
+    ny = relative.y || 0;
 
-    length = 1;
+    length = 0;
+  } else {
+    nx = dx / length;
+    ny = dy / length;
   }
 
-  const nx = dx / length;
-  const ny = dy / length;
+  const inverseA =
+    a.mass > EPSILON
+      ? 1 / a.mass
+      : 0;
 
-  const inverseA = 1 / a.mass;
-  const inverseB = 1 / b.mass;
+  const inverseB =
+    b.mass > EPSILON
+      ? 1 / b.mass
+      : 0;
 
-  const inverseSum =
+  const inverseTotal =
     inverseA + inverseB;
 
-  if (inverseSum <= EPSILON) {
+  if (inverseTotal <= EPSILON) {
     return 0;
   }
 
-  const overlap = Math.min(
-
-    combinedRadius - length,
-
-    EDGE.maximumCorrection
-
-  );
+  const overlap =
+    combinedRadius - length;
 
   const correction =
+    Math.max(0, overlap - 0.01) /
+    inverseTotal;
 
-    Math.max(overlap - 0.01, 0) *
+  a.x -= nx * correction * inverseA;
+  a.y -= ny * correction * inverseA;
 
-    0.85 /
-
-    inverseSum;
-
-  a.x -= correction * inverseA * nx;
-  a.y -= correction * inverseA * ny;
-
-  b.x += correction * inverseB * nx;
-  b.y += correction * inverseB * ny;
+  b.x += nx * correction * inverseB;
+  b.y += ny * correction * inverseB;
 
   const relativeVX = b.vx - a.vx;
   const relativeVY = b.vy - a.vy;
 
-  const closingSpeed =
-
+  const normalVelocity =
     relativeVX * nx +
-
     relativeVY * ny;
 
-  if (closingSpeed >= 0) {
+  if (normalVelocity >= 0) {
     return 0;
   }
 
   const impulse =
-
     -(1 + restitution) *
+    normalVelocity /
+    inverseTotal;
 
-    closingSpeed /
+  a.vx -= nx * impulse * inverseA;
+  a.vy -= ny * impulse * inverseA;
 
-    inverseSum;
-
-  const impulseX = impulse * nx;
-  const impulseY = impulse * ny;
-
-  a.vx -= impulseX * inverseA;
-  a.vy -= impulseY * inverseA;
-
-  b.vx += impulseX * inverseB;
-  b.vy += impulseY * inverseB;
+  b.vx += nx * impulse * inverseB;
+  b.vy += ny * impulse * inverseB;
 
   return impulse;
 }
 
-// --------------------------------------------------
-// Architectural barrier collisions
-// --------------------------------------------------
+// ==========================================
+// PLAYER COLLISIONS
+// ==========================================
+
+function collisionKey(a, b) {
+  return a.id < b.id
+    ? `${a.id}:${b.id}`
+    : `${b.id}:${a.id}`;
+}
+
+function resolvePlayerCollision(world, a, b) {
+  if (!a.alive || !b.alive) {
+    return;
+  }
+
+  if (
+    distance(a, b) >=
+    a.radius + b.radius
+  ) {
+    return;
+  }
+
+  const previousA = {
+    x: a.x,
+    y: a.y,
+    vx: a.vx,
+    vy: a.vy
+  };
+
+  const previousB = {
+    x: b.x,
+    y: b.y,
+    vx: b.vx,
+    vy: b.vy
+  };
+
+  const impulse = resolveCircleCollision(
+    a,
+    b,
+    P.restitution
+  );
+
+  const deltaA = {
+    x: a.vx - previousA.vx,
+    y: a.vy - previousA.vy
+  };
+
+  const deltaB = {
+    x: b.vx - previousB.vx,
+    y: b.vy - previousB.vy
+  };
+
+  synchronizeVelocity(a);
+  synchronizeVelocity(b);
+
+  if (impulse <= EPSILON) {
+    return;
+  }
+
+  const key = collisionKey(a, b);
+
+  const previousDamage =
+    world.collisionDamageTimes.get(key) ??
+    -Infinity;
+
+  const canDamage =
+    impulse >= I.minimumCollisionStrength &&
+    world.time - previousDamage >=
+      I.collisionDamageCooldown;
+
+  const instabilityAmount = canDamage
+    ? (
+        impulse >= I.heavyCollisionThreshold
+          ? I.heavyCollisionHit
+          : I.collisionHit
+      )
+    : 0;
+
+  if (canDamage) {
+    world.collisionDamageTimes.set(
+      key,
+      world.time
+    );
+  }
+
+  const hitA = applyKnockback(
+    world,
+    a,
+    deltaA.x * a.mass,
+    deltaA.y * a.mass,
+    b.id,
+    instabilityAmount
+  );
+
+  const hitB = applyKnockback(
+    world,
+    b,
+    deltaB.x * b.mass,
+    deltaB.y * b.mass,
+    a.id,
+    instabilityAmount
+  );
+
+  if (
+    !hitA &&
+    !isOnPlatform(world.arena, a.x, a.y)
+  ) {
+    a.x = previousA.x;
+    a.y = previousA.y;
+  }
+
+  if (
+    !hitB &&
+    !isOnPlatform(world.arena, b.x, b.y)
+  ) {
+    b.x = previousB.x;
+    b.y = previousB.y;
+  }
+
+  if (
+    impulse >= I.minimumCollisionStrength
+  ) {
+    emitEvent(world, "collision", {
+      playerA: a.id,
+      playerB: b.id,
+
+      x: (a.x + b.x) / 2,
+      y: (a.y + b.y) / 2,
+
+      strength: impulse
+    });
+  }
+}
+
+// ==========================================
+// BARRIER COLLISIONS
+// ==========================================
 
 export function resolveBarrierCollision(
   body,
   wall,
   restitution = P.wallRestitution
 ) {
-
   const closest = closestPointOnSegment(
-
     body.x,
     body.y,
-
     wall.x1,
     wall.y1,
-
     wall.x2,
     wall.y2
-
   );
 
-  let dx = body.x - closest.x;
-  let dy = body.y - closest.y;
+  const dx = body.x - closest.x;
+  const dy = body.y - closest.y;
 
-  let length = magnitude(dx, dy);
+  const length = Math.hypot(dx, dy);
 
-  const minimumDistance =
-
+  const requiredDistance =
     body.radius +
-
     wall.thickness / 2;
 
-  if (length >= minimumDistance) {
+  if (length >= requiredDistance) {
     return false;
   }
 
+  let nx;
+  let ny;
+
   if (length < EPSILON) {
-
-    const perpendicular = normalize(
-
+    const normal = normalize(
       -(wall.y2 - wall.y1),
-
       wall.x2 - wall.x1
-
     );
 
-    dx = perpendicular.x;
-    dy = perpendicular.y;
-
-    length = 1;
+    nx = normal.x;
+    ny = normal.y;
 
     if (
-      body.vx * dx +
-      body.vy * dy > 0
+      body.vx * nx +
+      body.vy * ny > 0
     ) {
-
-      dx *= -1;
-      dy *= -1;
+      nx = -nx;
+      ny = -ny;
     }
+  } else {
+    nx = dx / length;
+    ny = dy / length;
   }
 
-  const nx = dx / length;
-  const ny = dy / length;
+  const correction =
+    requiredDistance - length + 0.01;
 
-  body.x =
+  body.x += nx * correction;
+  body.y += ny * correction;
 
-    closest.x +
-
-    nx * (minimumDistance + 0.01);
-
-  body.y =
-
-    closest.y +
-
-    ny * (minimumDistance + 0.01);
-
-  const projection =
-
+  const normalVelocity =
     body.vx * nx +
-
     body.vy * ny;
 
-  if (projection >= 0) {
+  if (normalVelocity >= 0) {
     return false;
   }
 
   body.vx -=
-
     (1 + restitution) *
-
-    projection * nx;
+    normalVelocity *
+    nx;
 
   body.vy -=
-
     (1 + restitution) *
-
-    projection * ny;
-
-  // Reflect the external momentum component
-  // without creating new external momentum.
-
-  if (body.externalVX !== undefined) {
-
-    const externalProjection =
-
-      body.externalVX * nx +
-
-      body.externalVY * ny;
-
-    body.externalVX -=
-
-      (1 + restitution) *
-
-      externalProjection * nx;
-
-    body.externalVY -=
-
-      (1 + restitution) *
-
-      externalProjection * ny;
-  }
+    normalVelocity *
+    ny;
 
   return true;
 }
 
-// --------------------------------------------------
-// Shield handling
-// --------------------------------------------------
+function resolvePlayerBarrier(
+  world,
+  player,
+  wall
+) {
+  const previousX = player.x;
+  const previousY = player.y;
 
-function absorbShield(world, player) {
+  const previousVX = player.vx;
+  const previousVY = player.vy;
 
-  if (player.shieldHits <= 0) {
-    return false;
-  }
-
-  player.shieldHits--;
-
-  if (player.shieldHits <= 0) {
-
-    player.shieldHits = 0;
-
-    player.activePowerup = null;
-    player.powerupTime = 0;
-  }
-
-  emitEvent(world, "shield", {
-
-    playerId: player.id,
-
-    x: player.x,
-    y: player.y
-
-  });
-
-  return true;
-}
-
-// --------------------------------------------------
-// Player collision handling
-// --------------------------------------------------
-
-function collidePlayers(world, a, b) {
-
-  if (!a.alive || !b.alive) {
-    return;
-  }
-
-  const beforeA = {
-
-    x: a.x,
-    y: a.y,
-
-    vx: a.vx,
-    vy: a.vy
-
-  };
-
-  const beforeB = {
-
-    x: b.x,
-    y: b.y,
-
-    vx: b.vx,
-    vy: b.vy
-
-  };
-
-  const impulse = resolveCircleCollision(
-
-    a,
-
-    b,
-
-    P.restitution
-
+  const bounced = resolveBarrierCollision(
+    player,
+    wall,
+    P.wallRestitution
   );
 
-  if (impulse > EPSILON) {
+  if (bounced) {
+    const closest = closestPointOnSegment(
+      player.x,
+      player.y,
+      wall.x1,
+      wall.y1,
+      wall.x2,
+      wall.y2
+    );
 
-    const protectedA =
+    const normal = normalize(
+      player.x - closest.x,
+      player.y - closest.y
+    );
 
-      a.protection > 0 ||
+    const driveNormal =
+      player.driveVX * normal.x +
+      player.driveVY * normal.y;
 
-      absorbShield(world, a);
+    const impactNormal =
+      player.externalVX * normal.x +
+      player.externalVY * normal.y;
 
-    const protectedB =
+    if (driveNormal < 0) {
+      player.driveVX -=
+        (1 + P.wallRestitution) *
+        driveNormal *
+        normal.x;
 
-      b.protection > 0 ||
-
-      absorbShield(world, b);
-
-    if (protectedA) {
-
-      a.vx = beforeA.vx;
-      a.vy = beforeA.vy;
-
-    } else {
-
-      recordExternalVelocity(
-
-        a,
-
-        a.vx - beforeA.vx,
-
-        a.vy - beforeA.vy
-
-      );
-
-      a.lastHitBy = b.id;
-      a.lastHitTime = world.time;
+      player.driveVY -=
+        (1 + P.wallRestitution) *
+        driveNormal *
+        normal.y;
     }
 
-    if (protectedB) {
+    if (impactNormal < 0) {
+      player.externalVX -=
+        (1 + P.wallRestitution) *
+        impactNormal *
+        normal.x;
 
-      b.vx = beforeB.vx;
-      b.vy = beforeB.vy;
-
-    } else {
-
-      recordExternalVelocity(
-
-        b,
-
-        b.vx - beforeB.vx,
-
-        b.vy - beforeB.vy
-
-      );
-
-      b.lastHitBy = a.id;
-      b.lastHitTime = world.time;
+      player.externalVY -=
+        (1 + P.wallRestitution) *
+        impactNormal *
+        normal.y;
     }
 
-    limitSpeed(a, P.maxSpeed);
-    limitSpeed(b, P.maxSpeed);
+    synchronizeVelocity(player);
 
-    emitEvent(world, "collision", {
+    const strength = Math.hypot(
+      player.vx - previousVX,
+      player.vy - previousVY
+    );
 
-      playerA: a.id,
-      playerB: b.id,
-
-      x: (a.x + b.x) / 2,
-
-      y: (a.y + b.y) / 2,
-
-      strength: impulse
-
-    });
+    if (strength > 100) {
+      emitEvent(world, "wallImpact", {
+        playerId: player.id,
+        x: player.x,
+        y: player.y,
+        strength
+      });
+    }
   }
 
-  constrainPlayerMovement(
-
-    world,
-
-    a,
-
-    beforeA.x,
-    beforeA.y
-
-  );
-
-  constrainPlayerMovement(
-
-    world,
-
-    b,
-
-    beforeB.x,
-    beforeB.y
-
-  );
+  if (
+    edgeProtectionEnabled(world.arena) &&
+    !isOnPlatform(
+      world.arena,
+      player.x,
+      player.y
+    )
+  ) {
+    player.x = previousX;
+    player.y = previousY;
+  }
 }
 
-// --------------------------------------------------
-// Swept projectile collision detection
-// --------------------------------------------------
+// ==========================================
+// PROJECTILE HIT DETECTION
+// ==========================================
 
 function segmentCircleHit(
-  startX,
-  startY,
-  endX,
-  endY,
+  x1,
+  y1,
+  x2,
+  y2,
   body,
   radius
 ) {
+  const closest = closestPointOnSegment(
+    body.x,
+    body.y,
+    x1,
+    y1,
+    x2,
+    y2
+  );
 
-  const dx = endX - startX;
-  const dy = endY - startY;
-
-  const fx = startX - body.x;
-  const fy = startY - body.y;
-
-  const combinedRadius =
-
-    body.radius + radius;
-
-  const a = dx * dx + dy * dy;
-
-  const b =
-
-    2 * (fx * dx + fy * dy);
-
-  const c =
-
-    fx * fx +
-
-    fy * fy -
-
-    combinedRadius * combinedRadius;
-
-  if (c <= 0) return 0;
-
-  if (a < EPSILON) return null;
-
-  const discriminant =
-
-    b * b - 4 * a * c;
-
-  if (discriminant < 0) {
-    return null;
-  }
-
-  const root = Math.sqrt(discriminant);
-
-  const t1 = (-b - root) / (2 * a);
-
-  const t2 = (-b + root) / (2 * a);
-
-  if (t1 >= 0 && t1 <= 1) {
-    return t1;
-  }
-
-  if (t2 >= 0 && t2 <= 1) {
-    return t2;
-  }
-
-  return null;
+  return (
+    Math.hypot(
+      body.x - closest.x,
+      body.y - closest.y
+    ) <= radius
+  );
 }
 
-// --------------------------------------------------
-// Projectile impact
-// --------------------------------------------------
-
-function hitPlayer(
+function handleProjectileHit(
   world,
   projectile,
   player
 ) {
-
   projectile.alive = false;
 
-  if (
-    player.protection > 0 ||
-    absorbShield(world, player)
-  ) {
-    return;
-  }
+  const owner = getPlayer(
+    world,
+    projectile.ownerId
+  );
 
-  const impulseX =
-
-    projectile.vx *
-
-    projectile.mass *
-
-    B.impactMultiplier;
-
-  const impulseY =
-
-    projectile.vy *
-
-    projectile.mass *
-
-    B.impactMultiplier;
-
-  // A reflected projectile hitting its own
-  // shooter remains self-generated momentum.
-
-  if (projectile.ownerId === player.id) {
+  if (player.id === projectile.ownerId) {
+    if (!B.selfRicochetDamage) {
+      return;
+    }
 
     applyImpulse(
       player,
-      impulseX,
-      impulseY
+      projectile.vx *
+        projectile.mass *
+        B.impactMultiplier,
+
+      projectile.vy *
+        projectile.mass *
+        B.impactMultiplier
     );
 
-    limitSpeed(
-      player,
-      P.maxSpeed
-    );
+    return;
+  }
 
-  } else {
+  const bankShot =
+    R.enabled &&
+    projectile.bounces >=
+      R.minimumBouncesForBonus;
 
-    applyExternalImpulse(
+  const bonus = bankShot
+    ? Math.min(
+        projectile.bounces *
+          R.impactBonusPerBounce,
 
-      world,
+        R.maximumImpactBonus
+      )
+    : 0;
 
-      player,
+  const instabilityBonus = bankShot
+    ? Math.min(
+        projectile.bounces *
+          R.instabilityBonusPerBounce,
 
-      impulseX,
+        R.maximumInstabilityBonus
+      )
+    : 0;
 
-      impulseY,
+  const direction = normalize(
+    projectile.vx,
+    projectile.vy
+  );
 
-      projectile.ownerId
+  const speed = Math.hypot(
+    projectile.vx,
+    projectile.vy
+  );
 
+  const strength = Math.max(
+    B.minimumImpactStrength,
+
+    speed *
+      projectile.mass *
+      B.impactMultiplier
+  ) * (1 + bonus);
+
+  const hit = applyKnockback(
+    world,
+    player,
+
+    direction.x * strength,
+    direction.y * strength,
+
+    projectile.ownerId,
+
+    I.projectileHit +
+      instabilityBonus
+  );
+
+  if (!hit) {
+    return;
+  }
+
+  if (owner) {
+    owner.shotsHit++;
+
+    rewardSuccessfulHit(
+      owner,
+      projectile.bounces
     );
   }
 
   emitEvent(world, "projectileHit", {
-
     playerId: player.id,
-
     attackerId: projectile.ownerId,
 
-    x: projectile.x,
+    x: player.x,
+    y: player.y,
 
-    y: projectile.y
+    strength,
+    instability: player.instability,
 
+    bounces: projectile.bounces,
+    bankShot
   });
+
+  if (bankShot) {
+    if (owner) {
+      owner.bankShots++;
+    }
+
+    emitEvent(
+      world,
+
+      projectile.bounces >= 2
+        ? "doubleRicochet"
+        : "bankShot",
+
+      {
+        playerId: projectile.ownerId,
+        targetId: player.id,
+
+        x: player.x,
+        y: player.y,
+
+        bounces: projectile.bounces,
+        strength
+      }
+    );
+  }
 }
 
-function hitCapsule(
-  world,
-  projectile,
-  capsule
-) {
-
-  applyImpulse(
-
-    capsule,
-
-    projectile.vx * projectile.mass,
-
-    projectile.vy * projectile.mass
-
-  );
-
-  projectile.alive = false;
-
-  emitEvent(world, "capsuleHit", {
-
-    x: capsule.x,
-
-    y: capsule.y
-
-  });
-}
-
-// --------------------------------------------------
-// Projectile simulation
-// --------------------------------------------------
+// ==========================================
+// PROJECTILE SIMULATION
+// ==========================================
 
 function updateProjectile(
   world,
   projectile,
   dt
 ) {
-
-  if (!projectile.alive) return;
-
   projectile.age += dt;
 
-  if (
-    projectile.age >=
-    projectile.lifetime
-  ) {
+  projectile.bounceCooldown = Math.max(
+    0,
+    projectile.bounceCooldown - dt
+  );
 
+  if (
+    projectile.age >= projectile.lifetime
+  ) {
     projectile.alive = false;
 
     return;
   }
 
-  const travel = magnitude(
-
-    projectile.vx * dt,
-
-    projectile.vy * dt
-
-  );
+  const travel =
+    Math.hypot(
+      projectile.vx,
+      projectile.vy
+    ) * dt;
 
   const steps = Math.max(
-
     1,
-
     Math.ceil(travel / 2)
-
   );
 
   const substep = dt / steps;
 
-  for (let i = 0; i < steps; i++) {
-
-    if (!projectile.alive) break;
-
-    const startX = projectile.x;
-    const startY = projectile.y;
+  for (
+    let step = 0;
+    step < steps && projectile.alive;
+    step++
+  ) {
+    const previousX = projectile.x;
+    const previousY = projectile.y;
 
     projectile.x +=
-
       projectile.vx * substep;
 
     projectile.y +=
-
       projectile.vy * substep;
 
-    for (const wall of world.arena.barriers) {
+    for (
+      let i = 0;
+      i < world.arena.barriers.length;
+      i++
+    ) {
+      const wall =
+        world.arena.barriers[i];
 
-      if (
+      const bounced =
         resolveBarrierCollision(
-
           projectile,
-
           wall,
-
           B.restitution
+        );
 
-        )
-      ) {
+      if (!bounced) {
+        continue;
+      }
 
+      const repeatedBounce =
+        projectile.lastBarrier === i &&
+        projectile.bounceCooldown > 0;
+
+      if (!repeatedBounce) {
         projectile.bounces++;
 
+        projectile.lastBarrier = i;
+        projectile.bounceCooldown = 0.025;
+
         emitEvent(world, "ricochet", {
+          playerId: projectile.ownerId,
 
           x: projectile.x,
+          y: projectile.y,
 
-          y: projectile.y
-
+          bounces: projectile.bounces
         });
+      }
 
-        if (
+      if (
+        projectile.bounces >
+        projectile.maxBounces
+      ) {
+        projectile.alive = false;
 
-          projectile.bounces >
-
-          projectile.maxBounces
-
-        ) {
-
-          projectile.alive = false;
-
-          break;
-        }
+        break;
       }
     }
 
-    if (!projectile.alive) break;
+    if (!projectile.alive) {
+      break;
+    }
 
     if (
-
       !isOnPlatform(
-
         world.arena,
-
         projectile.x,
-
         projectile.y
-
       )
-
     ) {
-
       projectile.alive = false;
 
       break;
     }
 
-    let target = null;
-    let targetType = null;
-    let earliest = Infinity;
-
     for (const player of world.players) {
-
-      if (!player.alive) continue;
+      if (!player.alive) {
+        continue;
+      }
 
       if (
-
         player.id === projectile.ownerId &&
-
-        projectile.age <
-          B.ownerImmunityDuration
-
+        (
+          projectile.age <
+            B.ownerImmunityDuration ||
+          projectile.bounces === 0
+        )
       ) {
         continue;
       }
 
-      const hit = segmentCircleHit(
+      if (
+        segmentCircleHit(
+          previousX,
+          previousY,
 
-        startX,
-        startY,
+          projectile.x,
+          projectile.y,
 
-        projectile.x,
-        projectile.y,
+          player,
 
-        player,
+          player.radius +
+          projectile.radius
+        )
+      ) {
+        handleProjectileHit(
+          world,
+          projectile,
+          player
+        );
 
-        projectile.radius
-
-      );
-
-      if (hit !== null && hit < earliest) {
-
-        earliest = hit;
-
-        target = player;
-
-        targetType = "player";
+        break;
       }
+    }
+
+    if (!projectile.alive) {
+      break;
     }
 
     const capsule = world.capsule;
 
-    if (capsule && capsule.alive) {
-
-      const hit = segmentCircleHit(
-
-        startX,
-        startY,
+    if (
+      capsule?.alive &&
+      segmentCircleHit(
+        previousX,
+        previousY,
 
         projectile.x,
         projectile.y,
 
         capsule,
 
+        capsule.radius +
         projectile.radius
+      )
+    ) {
+      applyImpulse(
+        capsule,
 
+        projectile.vx *
+          projectile.mass,
+
+        projectile.vy *
+          projectile.mass
       );
 
-      if (hit !== null && hit < earliest) {
+      projectile.alive = false;
 
-        earliest = hit;
-
-        target = capsule;
-
-        targetType = "capsule";
-      }
-    }
-
-    if (target) {
-
-      projectile.x =
-
-        startX +
-
-        (projectile.x - startX) *
-
-        earliest;
-
-      projectile.y =
-
-        startY +
-
-        (projectile.y - startY) *
-
-        earliest;
-
-      if (targetType === "player") {
-
-        hitPlayer(
-          world,
-          projectile,
-          target
-        );
-
-      } else {
-
-        hitCapsule(
-          world,
-          projectile,
-          target
-        );
-      }
+      emitEvent(world, "capsuleHit", {
+        x: capsule.x,
+        y: capsule.y
+      });
     }
   }
 }
 
-// --------------------------------------------------
-// Physical power-up capsules
-// --------------------------------------------------
+// ==========================================
+// POWER-UP CAPSULE
+// ==========================================
 
-export function createCapsule(
-  type,
-  position
-) {
-
+export function createCapsule(type, position) {
   return {
-
     type,
 
     x: position.x,
@@ -1895,41 +1988,30 @@ export function createCapsule(
     vx: 0,
     vy: 0,
 
-    radius: C.capsuleWidth / 2,
-
-    mass: C.capsuleMass,
+    radius: U.capsuleWidth / 2,
+    mass: U.capsuleMass,
 
     age: 0,
-
     alive: true
-
   };
 }
 
 function updateCapsule(world, dt) {
-
   const capsule = world.capsule;
 
-  if (!capsule || !capsule.alive) {
+  if (!capsule?.alive) {
     return;
   }
 
   capsule.age += dt;
 
-  if (
-    capsule.age >= C.capsuleLifetime
-  ) {
-
+  if (capsule.age >= U.capsuleLifetime) {
     capsule.alive = false;
 
     emitEvent(world, "capsuleLost", {
-
+      reason: "expired",
       x: capsule.x,
-
-      y: capsule.y,
-
-      reason: "expired"
-
+      y: capsule.y
     });
 
     return;
@@ -1944,372 +2026,107 @@ function updateCapsule(world, dt) {
   capsule.y += capsule.vy * dt;
 
   for (const wall of world.arena.barriers) {
-
     resolveBarrierCollision(
-
       capsule,
-
       wall,
-
-      P.wallRestitution
-
+      0.7
     );
   }
 
   if (
-
     !isOnPlatform(
-
       world.arena,
-
       capsule.x,
-
       capsule.y
-
     )
-
   ) {
-
     capsule.alive = false;
 
     emitEvent(world, "capsuleLost", {
-
+      reason: "ringout",
       x: capsule.x,
-
-      y: capsule.y,
-
-      reason: "ringOut"
-
+      y: capsule.y
     });
 
     return;
   }
 
   for (const player of world.players) {
-
-    if (!player.alive) continue;
-
-    const gap = distance(
-      player,
-      capsule
-    );
+    if (!player.alive) {
+      continue;
+    }
 
     const pickupDistance =
-
       player.radius +
-
-      C.pickupRadius;
+      U.pickupRadius;
 
     if (
-
-      gap <= pickupDistance &&
-
-      !player.powerup &&
-
-      !player.activePowerup
-
+      distance(player, capsule) >
+      pickupDistance
     ) {
+      continue;
+    }
 
+    if (
+      !player.powerup &&
+      !player.activePowerup
+    ) {
       player.powerup = capsule.type;
 
       capsule.alive = false;
 
-      emitEvent(world, "powerupCollected", {
+      emitEvent(
+        world,
+        "powerupCollected",
+        {
+          playerId: player.id,
+          powerup: capsule.type,
 
-        playerId: player.id,
-
-        powerup: capsule.type
-
-      });
+          x: player.x,
+          y: player.y
+        }
+      );
 
       return;
     }
 
-    const before = {
+    const previousX = player.x;
+    const previousY = player.y;
 
-      x: player.x,
+    const previousVX = player.vx;
+    const previousVY = player.vy;
 
-      y: player.y,
-
-      vx: player.vx,
-
-      vy: player.vy
-
-    };
-
-    const impulse = resolveCircleCollision(
-
+    resolveCircleCollision(
       player,
-
       capsule,
-
-      P.restitution
-
+      0.65
     );
 
-    if (impulse > EPSILON) {
+    player.driveVX +=
+      player.vx - previousVX;
 
-      recordExternalVelocity(
+    player.driveVY +=
+      player.vy - previousVY;
 
-        player,
+    synchronizeVelocity(player);
 
-        player.vx - before.vx,
-
-        player.vy - before.vy
-
-      );
+    if (
+      edgeProtectionEnabled(world.arena) &&
+      !isOnPlatform(
+        world.arena,
+        player.x,
+        player.y
+      )
+    ) {
+      player.x = previousX;
+      player.y = previousY;
     }
-
-    constrainPlayerMovement(
-
-      world,
-
-      player,
-
-      before.x,
-
-      before.y
-
-    );
   }
 }
 
-// --------------------------------------------------
-// Resource recharge
-// --------------------------------------------------
-
-function updateResources(player, dt) {
-
-  player.impulseCooldown = Math.max(
-
-    0,
-
-    player.impulseCooldown - dt
-
-  );
-
-  player.fireCooldown = Math.max(
-
-    0,
-
-    player.fireCooldown - dt
-
-  );
-
-  player.protection = Math.max(
-
-    0,
-
-    player.protection - dt
-
-  );
-
-  if (player.ammo >= B.maxAmmo) {
-
-    player.ammo = B.maxAmmo;
-
-    player.ammoRecharge = 0;
-
-    return;
-  }
-
-  player.ammoRecharge +=
-
-    dt /
-
-    Math.max(
-
-      player.cooldownMultiplier,
-
-      EPSILON
-
-    );
-
-  while (
-
-    player.ammoRecharge >=
-      B.ammoRechargeInterval &&
-
-    player.ammo < B.maxAmmo
-
-  ) {
-
-    player.ammo++;
-
-    player.ammoRecharge -=
-
-      B.ammoRechargeInterval;
-  }
-
-  if (player.ammo >= B.maxAmmo) {
-
-    player.ammoRecharge = 0;
-  }
-}
-
-// --------------------------------------------------
-// Player movement integration
-// --------------------------------------------------
-
-function updatePlayer(
-  world,
-  player,
-  dt
-) {
-
-  if (!player.alive) {
-
-    player.fallTime += dt;
-
-    return;
-  }
-
-  updateResources(player, dt);
-
-  const startX = player.x;
-  const startY = player.y;
-
-  const friction =
-
-    P.friction *
-
-    (world.arena.frictionMultiplier ?? 1);
-
-  const damping = Math.exp(
-
-    -friction * dt
-
-  );
-
-  player.vx *= damping;
-  player.vy *= damping;
-
-  player.externalVX *= damping;
-  player.externalVY *= damping;
-
-  if (
-
-    magnitude(
-
-      player.externalVX,
-
-      player.externalVY
-
-    ) < EDGE.minimumExternalSpeed
-
-  ) {
-
-    player.externalVX = 0;
-    player.externalVY = 0;
-  }
-
-  if (
-
-    magnitude(
-
-      player.vx,
-
-      player.vy
-
-    ) < P.minimumSpeed
-
-  ) {
-
-    player.vx = 0;
-    player.vy = 0;
-  }
-
-  limitSpeed(
-    player,
-    P.maxSpeed
-  );
-
-  player.x += player.vx * dt;
-  player.y += player.vy * dt;
-
-  constrainPlayerMovement(
-
-    world,
-
-    player,
-
-    startX,
-
-    startY
-
-  );
-}
-
-// --------------------------------------------------
-// Elimination
-// --------------------------------------------------
-
-export function eliminatePlayer(
-  world,
-  player
-) {
-
-  if (!player.alive) {
-    return false;
-  }
-
-  if (
-
-    CONFIG.debug.invinciblePlayer &&
-
-    player.human
-
-  ) {
-    return false;
-  }
-
-  player.alive = false;
-
-  player.eliminated = true;
-
-  player.eliminationTime = world.time;
-
-  player.fallTime = 0;
-
-  player.eliminatedBy =
-
-    world.time - player.lastHitTime <= 4
-
-      ? player.lastHitBy
-
-      : null;
-
-  world.eliminationOrder.push(
-    player.id
-  );
-
-  emitEvent(world, "elimination", {
-
-    playerId: player.id,
-
-    attackerId: player.eliminatedBy,
-
-    x: player.x,
-
-    y: player.y
-
-  });
-
-  return true;
-}
-
-export function getSurvivors(world) {
-
-  return world.players.filter(
-
-    player => player.alive
-
-  );
-}
-
-// --------------------------------------------------
-// Radial blast power-up
-// --------------------------------------------------
+// ==========================================
+// RADIAL BLAST
+// ==========================================
 
 export function applyRadialBlast(
   world,
@@ -2317,394 +2134,455 @@ export function applyRadialBlast(
   radius,
   strength
 ) {
-
-  for (const player of world.players) {
-
-    if (
-
-      !player.alive ||
-
-      player.id === source.id
-
-    ) {
-      continue;
-    }
-
-    const gap = distance(
-      source,
-      player
-    );
-
-    if (gap >= radius) continue;
-
-    if (
-
-      player.protection > 0 ||
-
-      absorbShield(world, player)
-
-    ) {
-      continue;
-    }
-
-    let direction = normalize(
-
-      player.x - source.x,
-
-      player.y - source.y
-
-    );
-
-    if (gap < EPSILON) {
-
-      direction = getPlayerFacing(source);
-    }
-
-    const impulse =
-
-      strength *
-
-      (1 - gap / radius);
-
-    applyExternalImpulse(
-
-      world,
-
-      player,
-
-      direction.x * impulse,
-
-      direction.y * impulse,
-
-      source.id
-
-    );
-  }
-
-  emitEvent(world, "blast", {
-
-    playerId: source.id,
-
-    x: source.x,
-
-    y: source.y,
-
-    radius
-
-  });
-}
-
-// --------------------------------------------------
-// Motion trails
-// --------------------------------------------------
-
-function updateTrail(body, maximumLength) {
-
-  if (!body.trail) {
-    body.trail = [];
-  }
-
-  const last =
-
-    body.trail[body.trail.length - 1];
-
-  if (
-
-    !last ||
-
-    Math.hypot(
-
-      body.x - last.x,
-
-      body.y - last.y
-
-    ) >= 2
-
-  ) {
-
-    body.trail.push({
-
-      x: body.x,
-
-      y: body.y
-
-    });
-  }
-
-  while (
-
-    body.trail.length >
-
-    maximumLength
-
-  ) {
-
-    body.trail.shift();
-  }
-}
-
-// --------------------------------------------------
-// Arena contraction
-// --------------------------------------------------
-
-function checkArenaContraction(world) {
-
-  if (
-
-    world.previousArena ===
-
-    world.arena
-
-  ) {
+  if (!source?.alive) {
     return;
   }
 
   for (const player of world.players) {
-
-    if (!player.alive) continue;
-
-    // A shrinking platform can eliminate
-    // a player without an external impact.
-
     if (
-
-      !isOnPlatform(
-
-        world.arena,
-
-        player.x,
-
-        player.y
-
-      )
-
+      !player.alive ||
+      player.id === source.id
     ) {
-
-      eliminatePlayer(
-        world,
-        player
-      );
+      continue;
     }
+
+    const dx = player.x - source.x;
+    const dy = player.y - source.y;
+
+    const length = Math.hypot(dx, dy);
+
+    if (length >= radius) {
+      continue;
+    }
+
+    const direction = length < EPSILON
+      ? { x: 1, y: 0 }
+      : normalize(dx, dy);
+
+    const falloff = clamp(
+      1 - length / radius,
+      0,
+      1
+    );
+
+    const force =
+      strength * falloff;
+
+    applyKnockback(
+      world,
+      player,
+
+      direction.x * force,
+      direction.y * force,
+
+      source.id,
+
+      I.blastHit * falloff
+    );
   }
 
-  world.previousArena = world.arena;
+  emitEvent(world, "blast", {
+    playerId: source.id,
+
+    x: source.x,
+    y: source.y,
+
+    radius,
+    strength
+  });
 }
 
-// --------------------------------------------------
-// Ring-out detection
-// --------------------------------------------------
+// ==========================================
+// PLAYER RESOURCES
+// ==========================================
 
-function checkRingOuts(world) {
+function updateResources(
+  world,
+  player,
+  dt
+) {
+  player.impulseCooldown = 0;
 
-  for (const player of world.players) {
+  player.fireCooldown = Math.max(
+    0,
+    player.fireCooldown - dt
+  );
 
-    if (!player.alive) continue;
+  player.protection = Math.max(
+    0,
+    player.protection - dt
+  );
 
-    if (
+  player.impactRecovery = Math.max(
+    0,
+    player.impactRecovery - dt
+  );
 
-      !isOnPlatform(
+  const multiplier = Math.max(
+    0.1,
+    player.cooldownMultiplier
+  );
 
-        world.arena,
+  rechargeAmmo(
+    player,
+    dt / multiplier
+  );
 
-        player.x,
+  if (
+    I.passiveDecayEnabled &&
+    world.time - player.lastHitTime > 2
+  ) {
+    player.instability = Math.max(
+      0,
 
-        player.y
+      player.instability -
+        I.passiveDecayRate * dt
+    );
+  }
 
-      )
+  const speed = Math.hypot(
+    player.vx,
+    player.vy
+  );
 
-    ) {
-
-      eliminatePlayer(
-        world,
-        player
-      );
-    }
+  if (
+    speed <
+    CONFIG.antiCamping.stationarySpeedThreshold
+  ) {
+    player.stationaryTime += dt;
+  } else {
+    player.stationaryTime = 0;
   }
 }
 
-// --------------------------------------------------
-// Fixed-timestep physics update
-// --------------------------------------------------
+// ==========================================
+// ELIMINATION
+// ==========================================
+
+export function eliminatePlayer(
+  world,
+  player,
+  reason = null
+) {
+  if (!player.alive) {
+    return false;
+  }
+
+  if (
+    CONFIG.debug.invinciblePlayer &&
+    player.human
+  ) {
+    return false;
+  }
+
+  player.alive = false;
+  player.eliminated = true;
+
+  player.eliminationTime = world.time;
+  player.fallTime = 0;
+
+  clearMovementInput(player);
+
+  const recentHit =
+    world.time - player.lastHitTime <= 4;
+
+  const attackerId = recentHit
+    ? player.lastHitBy
+    : null;
+
+  player.eliminatedBy = attackerId;
+
+  world.eliminationOrder.push(
+    player.id
+  );
+
+  const attacker = getPlayer(
+    world,
+    attackerId
+  );
+
+  if (
+    attacker &&
+    attacker.id !== player.id
+  ) {
+    attacker.knockouts++;
+  }
+
+  emitEvent(world, "elimination", {
+    playerId: player.id,
+    attackerId,
+
+    x: player.x,
+    y: player.y,
+
+    instability: player.instability,
+
+    reason:
+      reason ??
+      (
+        world.arena.fullyCollapsed
+          ? "collapse"
+          : attackerId !== null
+            ? "knockout"
+            : "ringout"
+      )
+  });
+
+  return true;
+}
+
+// ==========================================
+// TRAILS
+// ==========================================
+
+function updateTrail(body, maximumLength) {
+  if (!Array.isArray(body.trail)) {
+    body.trail = [];
+  }
+
+  const previous =
+    body.trail[body.trail.length - 1];
+
+  if (
+    !previous ||
+    Math.hypot(
+      body.x - previous.x,
+      body.y - previous.y
+    ) >= 2
+  ) {
+    body.trail.push({
+      x: body.x,
+      y: body.y
+    });
+  } else if (
+    Math.hypot(body.vx, body.vy) < 5
+  ) {
+    body.trail.shift();
+  }
+
+  while (
+    body.trail.length > maximumLength
+  ) {
+    body.trail.shift();
+  }
+}
+
+// ==========================================
+// MAIN PHYSICS STEP
+// ==========================================
 
 export function stepPhysics(
   world,
-  dt = S.fixedTimeStep
+  dt = CONFIG.simulation.fixedTimeStep
 ) {
-
   if (
-
     !world ||
-
     !Number.isFinite(dt) ||
-
     dt <= 0
-
   ) {
     return;
   }
 
   world.time += dt;
 
-  checkArenaContraction(world);
+  // Full collapse eliminates every
+  // remaining player in the same step.
 
-  // Integrate player movement.
+  if (world.arena.fullyCollapsed) {
+    for (const player of world.players) {
+      if (player.alive) {
+        eliminatePlayer(
+          world,
+          player,
+          "collapse"
+        );
+      } else {
+        player.fallTime += dt;
+      }
+    }
+
+    world.projectiles = [];
+    world.capsule = null;
+
+    world.previousArena = world.arena;
+
+    return;
+  }
+
+  // Update resources and movement.
 
   for (const player of world.players) {
+    if (!player.alive) {
+      player.fallTime += dt;
 
-    updatePlayer(
+      continue;
+    }
 
+    updateResources(
       world,
-
       player,
-
       dt
+    );
 
+    movePlayer(
+      world,
+      player,
+      dt
     );
   }
 
-  // Resolve physical collisions.
+  // Resolve player and barrier contacts.
+
+  const iterations =
+    CONFIG.simulation.collisionIterations;
 
   for (
-
     let iteration = 0;
-
-    iteration < S.collisionIterations;
-
+    iteration < iterations;
     iteration++
-
   ) {
+    for (
+      let i = 0;
+      i < world.players.length;
+      i++
+    ) {
+      const a = world.players[i];
 
-    for (const player of world.players) {
-
-      if (!player.alive) continue;
-
-      const startX = player.x;
-      const startY = player.y;
-
-      for (const wall of world.arena.barriers) {
-
-        resolveBarrierCollision(
-
-          player,
-
-          wall,
-
-          P.wallRestitution
-
-        );
+      if (!a.alive) {
+        continue;
       }
 
-      constrainPlayerMovement(
+      for (
+        let j = i + 1;
+        j < world.players.length;
+        j++
+      ) {
+        const b = world.players[j];
 
-        world,
+        if (b.alive) {
+          resolvePlayerCollision(
+            world,
+            a,
+            b
+          );
+        }
+      }
 
-        player,
-
-        startX,
-
-        startY
-
-      );
+      for (const wall of world.arena.barriers) {
+        resolvePlayerBarrier(
+          world,
+          a,
+          wall
+        );
+      }
     }
 
-    for (
-
-      let i = 0;
-
-      i < world.players.length;
-
-      i++
-
-    ) {
-
-      for (
-
-        let j = i + 1;
-
-        j < world.players.length;
-
-        j++
-
+    for (const player of world.players) {
+      if (
+        player.alive &&
+        !isOnPlatform(
+          world.arena,
+          player.x,
+          player.y
+        )
       ) {
-
-        collidePlayers(
-
+        eliminatePlayer(
           world,
-
-          world.players[i],
-
-          world.players[j]
-
+          player
         );
       }
     }
   }
 
-  checkRingOuts(world);
-
-  // Update all active projectiles.
+  // Simulate projectiles.
 
   for (const projectile of world.projectiles) {
+    if (!projectile.alive) {
+      continue;
+    }
 
     updateProjectile(
-
       world,
-
       projectile,
-
       dt
-
     );
 
     if (projectile.alive) {
-
       updateTrail(
-
         projectile,
 
-        R.projectileTrailLength
-
+        CONFIG.rendering.projectileTrailLength
       );
     }
   }
 
   world.projectiles =
-
     world.projectiles.filter(
-
       projectile => projectile.alive
-
     );
 
-  // Update the contested power-up capsule.
+  // Simulate the contested capsule.
 
   updateCapsule(world, dt);
 
   if (
-
     world.capsule &&
-
     !world.capsule.alive
-
   ) {
-
     world.capsule = null;
   }
 
-  checkRingOuts(world);
-
-  // Maintain short, restrained motion trails.
+  // Final validation and visual trails.
 
   for (const player of world.players) {
+    if (!player.alive) {
+      continue;
+    }
 
-    if (!player.alive) continue;
+    if (
+      !isValidVector(
+        player.x,
+        player.y
+      ) ||
+      !isValidVector(
+        player.vx,
+        player.vy
+      )
+    ) {
+      eliminatePlayer(
+        world,
+        player,
+        "invalidPhysics"
+      );
+
+      continue;
+    }
+
+    if (
+      !isOnPlatform(
+        world.arena,
+        player.x,
+        player.y
+      )
+    ) {
+      eliminatePlayer(
+        world,
+        player
+      );
+
+      continue;
+    }
+
+    synchronizeVelocity(player);
+
+    limitPlayerVelocity(player);
 
     updateTrail(
-
       player,
 
-      R.playerTrailLength
-
+      CONFIG.rendering.playerTrailLength
     );
   }
+
+  world.previousArena = world.arena;
 }
