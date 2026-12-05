@@ -1,482 +1,1942 @@
-/* RICOCHET — Visual Foundation v0.0.1 */
+/**
+ * RICOCHET
+ * Interface Stylesheet
+ * Version: 0.0.2
+ *
+ * Mobile-first portrait layout.
+ * Flat architectural styling.
+ * Direct combat controls.
+ */
+
+/* ==========================================
+   DESIGN TOKENS
+   ========================================== */
 
 :root {
+
   color-scheme: dark;
 
-  --background: #14171c;
-  --surface: #20252c;
-  --border: #353c45;
+  --background: #101318;
+  --surface: #191e25;
+  --surface-raised: #242a32;
+  --surface-active: #303843;
+
+  --border: #343d48;
+  --border-light: #505b68;
+
   --text: #eef1f4;
-  --muted: #929ca8;
+  --text-muted: #929ca8;
+  --text-disabled: #626c78;
 
   --blue: #4b9fe8;
   --red: #df6262;
   --yellow: #e5bd55;
   --green: #59b88b;
 
-  --radius: 6px;
+  --fire-background: #244766;
+  --fire-border: #3d79ac;
+  --fire-active: #32628b;
+
+  --radius-small: 4px;
+  --radius-medium: 7px;
+  --radius-large: 10px;
+
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 12px;
+  --spacing-lg: 16px;
+  --spacing-xl: 24px;
+
+  --font-family:
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    Arial,
+    sans-serif;
+
+  --safe-top:
+    env(safe-area-inset-top, 0px);
+
+  --safe-bottom:
+    env(safe-area-inset-bottom, 0px);
+
+  --safe-left:
+    env(safe-area-inset-left, 0px);
+
+  --safe-right:
+    env(safe-area-inset-right, 0px);
+
 }
+
+/* ==========================================
+   GLOBAL RESET
+   ========================================== */
 
 * {
-  box-sizing: border-box;
-}
 
-[hidden] {
-  display: none !important;
+  box-sizing: border-box;
+
+  -webkit-tap-highlight-color: transparent;
+
 }
 
 html,
 body {
-  margin: 0;
+
   width: 100%;
   height: 100%;
+
+  margin: 0;
+  padding: 0;
+
   overflow: hidden;
+
   overscroll-behavior: none;
+
+  background: var(--background);
+
+  color: var(--text);
+
+  font-family: var(--font-family);
+
+  -webkit-text-size-adjust: 100%;
+
 }
 
 body {
-  background: var(--background);
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont,
-    "Segoe UI", sans-serif;
-  -webkit-tap-highlight-color: transparent;
-  -webkit-user-select: none;
+
+  display: flex;
+
+  justify-content: center;
+
   user-select: none;
+
+  -webkit-user-select: none;
+
 }
 
 button,
-select,
-input {
+input,
+select {
+
   font: inherit;
+
 }
 
 button {
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  min-height: 44px;
-  padding: 12px 16px;
-  font-weight: 600;
-  cursor: pointer;
-  touch-action: manipulation;
-}
 
-button:active:not(:disabled) {
-  opacity: 0.75;
+  color: inherit;
+
+  cursor: pointer;
+
+  touch-action: manipulation;
+
+  -webkit-appearance: none;
+
+  appearance: none;
+
 }
 
 button:disabled {
-  opacity: 0.35;
+
   cursor: default;
+
 }
 
 button:focus-visible,
 select:focus-visible,
 input:focus-visible {
+
   outline: 2px solid var(--blue);
+
   outline-offset: 3px;
+
 }
+
+button,
+h1,
+h2,
+h3,
+p {
+
+  margin: 0;
+
+}
+
+[hidden] {
+
+  display: none !important;
+
+}
+
+/* ==========================================
+   APPLICATION CONTAINER
+   ========================================== */
 
 #app {
+
   position: relative;
+
   display: flex;
+
   flex-direction: column;
+
   width: 100%;
+
   max-width: 600px;
-  height: 100vh;
+
+  height: 100%;
+
   height: 100dvh;
-  margin: 0 auto;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+
+  min-height: 0;
+
+  padding-top: var(--safe-top);
+
+  padding-bottom:
+    max(8px, var(--safe-bottom));
+
+  padding-left:
+    max(12px, var(--safe-left));
+
+  padding-right:
+    max(12px, var(--safe-right));
+
   overflow: hidden;
+
+  background: var(--background);
+
 }
 
-/* Match header */
+/* ==========================================
+   GAME HEADER
+   ========================================== */
 
 #game-header {
-  display: flex;
+
+  display: grid;
+
+  grid-template-columns:
+    1fr 1fr 1fr;
+
   align-items: center;
-  justify-content: space-between;
-  flex-shrink: 0;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+
+  flex: 0 0 auto;
+
+  min-height: 48px;
+
+  padding: 4px 0;
+
 }
 
-.brand {
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: 2px;
-}
+.header-section {
 
-.match-info {
   display: flex;
-  flex-direction: column;
+
   align-items: center;
-  gap: 3px;
+
+  min-width: 0;
+
 }
 
-#round-display {
-  font-size: 10px;
-  color: var(--muted);
-  letter-spacing: 1px;
-}
+.round-display {
 
-#timer-display {
-  font-size: 24px;
+  color: var(--text-muted);
+
+  font-size: 11px;
+
   font-weight: 700;
+
+  letter-spacing: 0.6px;
+
+  white-space: nowrap;
+
+}
+
+.timer-section {
+
+  justify-content: center;
+
+}
+
+.timer-display {
+
+  font-size: 25px;
+
+  font-weight: 700;
+
   font-variant-numeric: tabular-nums;
+
+  letter-spacing: 0.5px;
+
+  line-height: 1;
+
 }
 
-#pause-button {
-  width: 44px;
-  padding: 8px;
+.timer-display.urgent,
+.timer-display.sudden-death {
+
+  color: var(--red);
+
 }
 
-/* Scoreboard */
+.header-actions {
+
+  justify-content: flex-end;
+
+}
+
+.icon-button {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  width: 42px;
+
+  height: 42px;
+
+  padding: 0;
+
+  background: var(--surface);
+
+  border: 1px solid var(--border);
+
+  border-radius: var(--radius-medium);
+
+}
+
+.icon-button:active:not(:disabled) {
+
+  background: var(--surface-active);
+
+}
+
+.icon-button:disabled {
+
+  opacity: 0.35;
+
+}
+
+/* ==========================================
+   SCOREBOARD
+   ========================================== */
 
 #scoreboard {
+
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+
+  grid-template-columns:
+    repeat(4, minmax(0, 1fr));
+
   gap: 6px;
-  padding: 10px 12px;
-  flex-shrink: 0;
+
+  flex: 0 0 auto;
+
 }
 
 .player-score {
+
+  position: relative;
+
   display: flex;
+
+  flex-direction: column;
+
   align-items: center;
+
   justify-content: center;
-  gap: 5px;
-  padding: 9px 4px;
-  background: var(--surface);
-  border-radius: var(--radius);
-  font-size: 10px;
-  font-weight: 600;
+
+  gap: 3px;
+
   min-width: 0;
+
+  min-height: 49px;
+
+  padding: 7px 3px 6px;
+
+  overflow: hidden;
+
+  background: var(--surface);
+
+  border: 1px solid var(--border);
+
+  border-top: 2px solid var(--player-color);
+
+  border-radius: var(--radius-small);
+
+  transition: opacity 120ms ease;
+
 }
 
-.player-score strong {
-  font-size: 14px;
+.player-score.blue {
+
+  --player-color: var(--blue);
+
+}
+
+.player-score.red {
+
+  --player-color: var(--red);
+
+}
+
+.player-score.yellow {
+
+  --player-color: var(--yellow);
+
+}
+
+.player-score.green {
+
+  --player-color: var(--green);
+
+}
+
+.score-name {
+
+  color: var(--player-color);
+
+  font-size: 10px;
+
+  font-weight: 700;
+
+  letter-spacing: 0.7px;
+
+  line-height: 1;
+
+}
+
+.score-value {
+
+  color: var(--text);
+
+  font-size: 21px;
+
+  font-weight: 700;
+
   font-variant-numeric: tabular-nums;
-}
 
-.player-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
+  line-height: 1;
 
-.blue .player-dot {
-  background: var(--blue);
-}
-
-.red .player-dot {
-  background: var(--red);
-}
-
-.yellow .player-dot {
-  background: var(--yellow);
-}
-
-.green .player-dot {
-  background: var(--green);
 }
 
 .player-score.eliminated {
+
   opacity: 0.35;
+
 }
 
-/* Arena */
+.player-score.eliminated .score-name {
+
+  text-decoration: line-through;
+
+}
+
+/* ==========================================
+   ARENA
+   ========================================== */
 
 #arena-container {
+
   position: relative;
+
+  display: flex;
+
   flex: 1 1 auto;
+
   min-height: 0;
+
+  min-width: 0;
+
+  margin: 4px -8px;
+
   overflow: hidden;
-  background: #101318;
+
   isolation: isolate;
+
+  touch-action: none;
+
 }
 
 #game-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-}
 
-#arena-name {
   position: absolute;
-  top: 12px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 2px;
-  color: var(--muted);
-  pointer-events: none;
-}
 
-#game-announcement {
-  position: absolute;
-  top: 38px;
-  left: 12px;
-  right: 12px;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-}
-
-#countdown {
-  position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  font-size: 72px;
-  font-weight: 800;
-  pointer-events: none;
+
+  display: block;
+
+  width: 100%;
+
+  height: 100%;
+
+  touch-action: none;
+
+  outline: none;
+
+  background: var(--background);
+
 }
 
-/* Resource indicators */
+.arena-name {
+
+  position: absolute;
+
+  left: 50%;
+
+  bottom: 5px;
+
+  transform: translateX(-50%);
+
+  max-width: 90%;
+
+  color: var(--text-muted);
+
+  font-size: 10px;
+
+  font-weight: 600;
+
+  letter-spacing: 2px;
+
+  text-align: center;
+
+  white-space: nowrap;
+
+  pointer-events: none;
+
+}
+
+.game-announcement {
+
+  position: absolute;
+
+  z-index: 3;
+
+  top: 12px;
+
+  left: 50%;
+
+  transform: translateX(-50%);
+
+  width: max-content;
+
+  max-width: 90%;
+
+  padding: 7px 12px;
+
+  background: rgba(16, 19, 24, 0.94);
+
+  border: 1px solid var(--border);
+
+  border-radius: var(--radius-small);
+
+  color: var(--text);
+
+  font-size: 11px;
+
+  font-weight: 700;
+
+  letter-spacing: 0.8px;
+
+  line-height: 1.4;
+
+  text-align: center;
+
+  pointer-events: none;
+
+}
+
+.countdown {
+
+  position: absolute;
+
+  inset: 0;
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  color: var(--text);
+
+  font-size: 64px;
+
+  font-weight: 700;
+
+  pointer-events: none;
+
+}
+
+/* ==========================================
+   PLAYER RESOURCE PANEL
+   ========================================== */
 
 #player-status {
+
+  flex: 0 0 auto;
+
+  min-width: 0;
+
+  margin-bottom: 12px;
+
+  color: var(--text-muted);
+
+  font-size: 11px;
+
+  font-weight: 600;
+
+}
+
+.resource-grid {
+
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  padding: 12px 16px;
-  flex-shrink: 0;
+
+  grid-template-columns:
+    repeat(2, minmax(0, 1fr));
+
+  gap: 16px;
+
 }
 
-.status-item {
+.resource {
+
   display: flex;
+
   flex-direction: column;
+
+  gap: 6px;
+
+  min-width: 0;
+
+}
+
+.resource-heading {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: space-between;
+
   gap: 5px;
-  position: relative;
+
 }
 
-.status-item label {
+.resource-label {
+
+  color: var(--text-muted);
+
   font-size: 10px;
-  letter-spacing: 1px;
-  color: var(--muted);
+
+  font-weight: 700;
+
+  letter-spacing: 0.8px;
+
 }
 
-progress {
-  appearance: none;
-  -webkit-appearance: none;
+.resource-value {
+
+  color: var(--text);
+
+  font-size: 10px;
+
+  font-weight: 700;
+
+  font-variant-numeric: tabular-nums;
+
+  white-space: nowrap;
+
+}
+
+#movement-status.ready {
+
+  color: var(--blue);
+
+}
+
+#movement-status.recharging {
+
+  color: var(--text-muted);
+
+}
+
+#movement-status.eliminated {
+
+  color: var(--red);
+
+}
+
+/* ==========================================
+   RESOURCE METERS
+   ========================================== */
+
+.resource-meter,
+#movement-meter,
+#ammo-meter {
+
   display: block;
+
   width: 100%;
-  height: 5px;
-  border: none;
-  border-radius: 2px;
+
+  height: 6px;
+
+  margin: 0;
+
+  padding: 0;
+
   overflow: hidden;
-  background: var(--border);
+
+  border: none;
+
+  border-radius: 2px;
+
+  background: var(--surface-raised);
+
+  appearance: none;
+
+  -webkit-appearance: none;
+
 }
 
 progress::-webkit-progress-bar {
-  background: var(--border);
+
+  background: var(--surface-raised);
+
+  border-radius: 2px;
+
 }
 
-progress::-webkit-progress-value {
-  background: var(--blue);
-}
+#movement-meter::-webkit-progress-value {
 
-progress::-moz-progress-bar {
   background: var(--blue);
+
+  border-radius: 2px;
+
 }
 
 #ammo-meter::-webkit-progress-value {
-  background: var(--yellow);
+
+  background: var(--text);
+
+  border-radius: 2px;
+
+}
+
+#movement-meter::-moz-progress-bar {
+
+  background: var(--blue);
+
+  border-radius: 2px;
+
 }
 
 #ammo-meter::-moz-progress-bar {
-  background: var(--yellow);
+
+  background: var(--text);
+
+  border-radius: 2px;
+
 }
 
-#ammo-count {
-  position: absolute;
-  top: 0;
-  right: 0;
-  font-size: 10px;
-  color: var(--muted);
-}
-
-/* Gameplay controls */
+/* ==========================================
+   DIRECT COMBAT CONTROLS
+   ========================================== */
 
 #game-controls {
+
   display: grid;
-  grid-template-columns: 1fr 0.8fr 1fr;
-  gap: 8px;
-  padding: 4px 16px;
-  flex-shrink: 0;
+
+  grid-template-columns:
+
+    minmax(0, 1fr)
+
+    minmax(0, 1.25fr);
+
+  gap: 10px;
+
+  flex: 0 0 auto;
+
+}
+
+#move-button {
+
+  display: none !important;
+
 }
 
 .control-button {
-  min-height: 54px;
+
+  position: relative;
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: center;
+
+  justify-content: center;
+
+  gap: 6px;
+
+  min-width: 0;
+
+  min-height: 82px;
+
+  padding: 10px 8px;
+
+  overflow: hidden;
+
+  background: var(--surface-raised);
+
+  border: 1px solid var(--border-light);
+
+  border-radius: var(--radius-medium);
+
+  color: var(--text);
+
+  touch-action: manipulation;
+
+  transition:
+
+    background-color 80ms ease,
+
+    border-color 80ms ease,
+
+    opacity 80ms ease;
+
+}
+
+.control-label {
+
+  font-size: 11px;
+
+  font-weight: 800;
+
+  letter-spacing: 1.2px;
+
+  line-height: 1.2;
+
+  text-align: center;
+
+}
+
+.control-symbol {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  width: 28px;
+
+  height: 28px;
+
+  font-size: 25px;
+
+  font-weight: 700;
+
+  line-height: 1;
+
+}
+
+.control-icon {
+
+  display: block;
+
+  flex-shrink: 0;
+
+  width: 28px;
+
+  height: 28px;
+
+  pointer-events: none;
+
+}
+
+.control-button > * {
+
+  pointer-events: none;
+
+}
+
+/* ==========================================
+   FIRE BUTTON
+   ========================================== */
+
+#fire-button {
+
+  background: var(--fire-background);
+
+  border-color: var(--fire-border);
+
+  color: var(--text);
+
+}
+
+#fire-button .control-label {
+
   font-size: 13px;
-  letter-spacing: 1px;
+
+  letter-spacing: 1.8px;
+
 }
 
-.control-button.active {
-  background: #263c50;
+#fire-button:active:not(:disabled) {
+
+  background: var(--fire-active);
+
   border-color: var(--blue);
-  color: #a8d4f8;
+
 }
 
-#fire-button.active {
-  background: #4a3d25;
-  border-color: var(--yellow);
-  color: var(--yellow);
+#fire-button:disabled {
+
+  background: var(--surface);
+
+  border-color: var(--border);
+
+  color: var(--text-disabled);
+
+  opacity: 0.65;
+
 }
+
+#fire-button.recharging:not(:disabled) {
+
+  opacity: 0.7;
+
+}
+
+/* ==========================================
+   POWER-UP BUTTON
+   ========================================== */
 
 #powerup-button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
+
+  --powerup-color: var(--text-muted);
+
+  background: var(--surface-raised);
+
+  border-color: var(--border);
+
 }
 
-#powerup-symbol {
-  font-size: 18px;
-  font-weight: 800;
+#powerup-button:disabled {
+
+  color: var(--text-disabled);
+
+}
+
+#powerup-button.ready {
+
+  border-color: var(--powerup-color);
+
+  color: var(--powerup-color);
+
+}
+
+#powerup-button.ready .powerup-symbol {
+
+  color: var(--powerup-color);
+
+}
+
+#powerup-button.ready:active:not(:disabled) {
+
+  background: var(--surface-active);
+
+}
+
+#powerup-button.powerup-active {
+
+  border-color: var(--powerup-color);
+
+  color: var(--powerup-color);
+
+  opacity: 0.8;
+
 }
 
 #powerup-name {
-  font-size: 9px;
-  letter-spacing: 0.5px;
+
+  max-width: 100%;
+
+  overflow: hidden;
+
+  text-overflow: ellipsis;
+
+  white-space: nowrap;
+
+  font-size: 10px;
+
+  letter-spacing: 0.6px;
+
 }
 
-#control-hint {
-  margin: 8px 12px 12px;
+/* ==========================================
+   CONTROL INSTRUCTIONS
+   ========================================== */
+
+.control-hint {
+
+  flex: 0 0 auto;
+
+  min-height: 24px;
+
+  padding-top: 8px;
+
+  color: var(--text-muted);
+
+  font-size: 10px;
+
+  font-weight: 500;
+
+  line-height: 1.4;
+
   text-align: center;
-  color: var(--muted);
-  font-size: 11px;
-  flex-shrink: 0;
+
 }
 
-/* Menus and overlays */
+/* ==========================================
+   OVERLAYS
+   ========================================== */
 
 .overlay {
+
   position: absolute;
-  inset: 0;
+
   z-index: 20;
+
+  inset: 0;
+
   display: flex;
+
   align-items: center;
+
   justify-content: center;
-  padding: 24px;
-  background: rgba(14, 17, 21, 0.96);
+
+  padding-top:
+    max(20px, var(--safe-top));
+
+  padding-bottom:
+    max(20px, var(--safe-bottom));
+
+  padding-left:
+    max(24px, var(--safe-left));
+
+  padding-right:
+    max(24px, var(--safe-right));
+
   overflow-y: auto;
+
+  overscroll-behavior: contain;
+
+  background: rgba(16, 19, 24, 0.97);
+
+  touch-action: pan-y;
+
 }
 
-.menu-panel {
+.overlay-content {
+
   display: flex;
+
   flex-direction: column;
-  gap: 12px;
+
+  align-items: center;
+
+  gap: 20px;
+
   width: 100%;
-  max-width: 320px;
-  max-height: 100%;
-  overflow-y: auto;
+
+  max-width: 360px;
+
+  margin: auto;
+
+  padding: 12px 0;
+
   text-align: center;
+
 }
 
-.menu-panel h1 {
-  margin: 0;
-  font-size: clamp(30px, 9vw, 48px);
+.overlay-title {
+
+  color: var(--text);
+
+  font-size: 26px;
+
   font-weight: 800;
-  letter-spacing: 3px;
+
+  letter-spacing: 1.5px;
+
+  line-height: 1.2;
+
 }
 
-.menu-panel h2 {
-  margin: 0 0 12px;
-  font-size: 24px;
-  letter-spacing: 2px;
-}
+.overlay-description {
 
-.menu-panel p {
-  margin: 0 0 12px;
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--text-muted);
+
+  font-size: 13px;
+
   line-height: 1.5;
+
 }
 
-.menu-panel .eyebrow {
-  font-size: 10px;
+/* ==========================================
+   MAIN MENU
+   ========================================== */
+
+.menu-overlay {
+
+  background: var(--background);
+
+}
+
+.menu-content {
+
+  gap: 28px;
+
+}
+
+.game-brand {
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: center;
+
+  gap: 10px;
+
+}
+
+.brand-mark {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  width: 100px;
+
+  height: 100px;
+
+}
+
+.game-title {
+
+  color: var(--text);
+
+  font-size: clamp(32px, 10vw, 48px);
+
+  font-weight: 800;
+
+  letter-spacing: 4px;
+
+  line-height: 1.1;
+
+}
+
+.game-tagline {
+
+  color: var(--text-muted);
+
+  font-size: 11px;
+
+  font-weight: 600;
+
   letter-spacing: 3px;
+
 }
 
-.menu-panel button {
+.menu-actions {
+
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 10px;
+
   width: 100%;
-  min-height: 48px;
+
+}
+
+.menu-button {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  width: 100%;
+
+  min-height: 52px;
+
+  padding: 12px 16px;
+
+  border: 1px solid var(--border-light);
+
+  border-radius: var(--radius-medium);
+
+  background: var(--surface-raised);
+
+  color: var(--text);
+
+  font-size: 12px;
+
+  font-weight: 700;
+
+  letter-spacing: 1.3px;
+
+  line-height: 1.4;
+
+  text-align: center;
+
 }
 
 .primary-button {
-  background: var(--text);
+
+  background: var(--blue);
+
+  border-color: var(--blue);
+
   color: var(--background);
-  border-color: var(--text);
+
 }
 
-.version {
-  margin-top: 18px;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 1px;
+.primary-button:active:not(:disabled) {
+
+  background: #77b8ef;
+
 }
 
-/* Settings */
+.secondary-button {
 
-#settings-overlay label {
-  text-align: left;
-  font-size: 14px;
-}
-
-#settings-overlay select {
-  width: 100%;
-  min-height: 44px;
-  padding: 10px;
-  color: var(--text);
   background: var(--surface);
+
+  border-color: var(--border-light);
+
+}
+
+.secondary-button:active:not(:disabled) {
+
+  background: var(--surface-active);
+
+}
+
+.menu-button:disabled {
+
+  opacity: 0.4;
+
+}
+
+.menu-description {
+
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 5px;
+
+  color: var(--text-muted);
+
+  font-size: 12px;
+
+  line-height: 1.5;
+
+}
+
+.version-label {
+
+  color: var(--text-disabled);
+
+  font-size: 10px;
+
+  font-weight: 600;
+
+  letter-spacing: 1.5px;
+
+}
+
+/* ==========================================
+   PAUSE MENU
+   ========================================== */
+
+.pause-overlay {
+
+  background: rgba(16, 19, 24, 0.94);
+
+}
+
+/* ==========================================
+   COMPETITION RESULTS
+   ========================================== */
+
+.results-panel {
+
+  max-width: 380px;
+
+}
+
+.results-content {
+
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 8px;
+
+  width: 100%;
+
+}
+
+.result-row,
+.results-row,
+.standing-row {
+
+  display: grid;
+
+  grid-template-columns:
+
+    42px
+
+    minmax(0, 1fr)
+
+    auto;
+
+  align-items: center;
+
+  gap: 10px;
+
+  min-height: 52px;
+
+  padding: 10px 14px;
+
+  background: var(--surface);
+
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
 
-#settings-overlay input[type="checkbox"] {
-  accent-color: var(--blue);
-  width: 18px;
-  height: 18px;
-  vertical-align: middle;
-  margin-right: 8px;
-}
+  border-radius: var(--radius-small);
 
-#results-content {
   text-align: left;
-  line-height: 1.8;
+
 }
 
-/* Compact screens */
+.result-row.human,
+.result-row.is-human,
+.results-row.human,
+.standing-row.human {
 
-@media (max-height: 650px) {
-  #game-header {
-    padding: 6px 12px;
+  border-color: var(--blue);
+
+  background: #192b3b;
+
+}
+
+.result-rank,
+.standing-rank {
+
+  color: var(--text-muted);
+
+  font-size: 14px;
+
+  font-weight: 700;
+
+}
+
+.result-name,
+.standing-name {
+
+  font-size: 13px;
+
+  font-weight: 700;
+
+  letter-spacing: 0.7px;
+
+}
+
+.result-points,
+.result-score,
+.standing-score {
+
+  color: var(--text);
+
+  font-size: 17px;
+
+  font-weight: 700;
+
+  font-variant-numeric: tabular-nums;
+
+  text-align: right;
+
+}
+
+/* ==========================================
+   SETTINGS
+   ========================================== */
+
+.settings-overlay {
+
+  align-items: flex-start;
+
+}
+
+.settings-panel {
+
+  gap: 20px;
+
+  padding-top: 10px;
+
+  padding-bottom: 10px;
+
+}
+
+.settings-list {
+
+  display: flex;
+
+  flex-direction: column;
+
+  width: 100%;
+
+  overflow: hidden;
+
+  background: var(--surface);
+
+  border: 1px solid var(--border);
+
+  border-radius: var(--radius-medium);
+
+}
+
+.setting-row {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: space-between;
+
+  gap: 12px;
+
+  min-height: 54px;
+
+  padding: 10px 14px;
+
+  border-bottom: 1px solid var(--border);
+
+  text-align: left;
+
+}
+
+.setting-row:last-child {
+
+  border-bottom: none;
+
+}
+
+.setting-row label {
+
+  color: var(--text);
+
+  font-size: 13px;
+
+  font-weight: 500;
+
+}
+
+.setting-select {
+
+  min-width: 95px;
+
+  min-height: 36px;
+
+  padding: 6px 10px;
+
+  background: var(--surface-raised);
+
+  border: 1px solid var(--border-light);
+
+  border-radius: var(--radius-small);
+
+  color: var(--text);
+
+  font-size: 13px;
+
+}
+
+.setting-toggle {
+
+  position: relative;
+
+  flex-shrink: 0;
+
+  width: 42px;
+
+  height: 24px;
+
+  margin: 0;
+
+  appearance: none;
+
+  -webkit-appearance: none;
+
+  background: var(--surface-active);
+
+  border: 1px solid var(--border-light);
+
+  border-radius: 12px;
+
+  cursor: pointer;
+
+}
+
+.setting-toggle::after {
+
+  position: absolute;
+
+  top: 3px;
+
+  left: 3px;
+
+  width: 16px;
+
+  height: 16px;
+
+  border-radius: 50%;
+
+  background: var(--text-muted);
+
+  content: "";
+
+  transition: transform 120ms ease;
+
+}
+
+.setting-toggle:checked {
+
+  background: var(--fire-background);
+
+  border-color: var(--blue);
+
+}
+
+.setting-toggle:checked::after {
+
+  transform: translateX(18px);
+
+  background: var(--text);
+
+}
+
+.settings-help {
+
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 10px;
+
+  width: 100%;
+
+  padding: 14px;
+
+  background: var(--surface);
+
+  border: 1px solid var(--border);
+
+  border-radius: var(--radius-medium);
+
+  text-align: left;
+
+}
+
+.settings-help h3 {
+
+  margin-bottom: 3px;
+
+  color: var(--text);
+
+  font-size: 11px;
+
+  font-weight: 700;
+
+  letter-spacing: 1.5px;
+
+}
+
+.settings-help p {
+
+  color: var(--text-muted);
+
+  font-size: 12px;
+
+  line-height: 1.5;
+
+}
+
+.settings-help strong {
+
+  color: var(--text);
+
+  font-weight: 600;
+
+}
+
+/* ==========================================
+   ERROR AND FALLBACK STATES
+   ========================================== */
+
+.noscript-message {
+
+  position: fixed;
+
+  z-index: 100;
+
+  inset: 0;
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  padding: 24px;
+
+  background: var(--background);
+
+  color: var(--text);
+
+  font-size: 15px;
+
+  line-height: 1.6;
+
+  text-align: center;
+
+}
+
+.fatal-error {
+
+  position: fixed;
+
+  z-index: 100;
+
+  inset: 0;
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: center;
+
+  justify-content: center;
+
+  gap: 20px;
+
+  padding: 24px;
+
+  background: var(--background);
+
+  color: var(--text);
+
+  text-align: center;
+
+}
+
+/* ==========================================
+   SMALL PORTRAIT DEVICES
+   ========================================== */
+
+@media (max-width: 360px) {
+
+  #app {
+
+    padding-left:
+      max(8px, var(--safe-left));
+
+    padding-right:
+      max(8px, var(--safe-right));
+
   }
 
   #scoreboard {
-    padding: 6px 10px;
+
+    gap: 4px;
+
   }
 
-  #player-status {
-    padding: 8px 12px;
+  .round-display {
+
+    font-size: 10px;
+
+    letter-spacing: 0.3px;
+
+  }
+
+  .score-name {
+
+    font-size: 9px;
+
+  }
+
+  .resource-grid {
+
+    gap: 10px;
+
   }
 
   .control-button {
-    min-height: 44px;
+
+    min-height: 72px;
+
   }
 
-  #control-hint {
-    margin: 5px 8px;
+  .control-hint {
+
+    font-size: 9px;
+
   }
+
+}
+
+/* ==========================================
+   SHORT VIEWPORTS
+   ========================================== */
+
+@media (max-height: 700px) {
+
+  #game-header {
+
+    min-height: 42px;
+
+  }
+
+  .icon-button {
+
+    width: 38px;
+
+    height: 38px;
+
+  }
+
+  .player-score {
+
+    min-height: 43px;
+
+    padding-top: 5px;
+
+    padding-bottom: 5px;
+
+  }
+
+  .score-value {
+
+    font-size: 19px;
+
+  }
+
+  #player-status {
+
+    margin-bottom: 9px;
+
+  }
+
+  .control-button {
+
+    min-height: 68px;
+
+    gap: 4px;
+
+    padding: 7px;
+
+  }
+
+  .control-icon,
+  .control-symbol {
+
+    width: 24px;
+
+    height: 24px;
+
+  }
+
+  .menu-content {
+
+    gap: 20px;
+
+  }
+
+  .brand-mark {
+
+    width: 76px;
+
+    height: 76px;
+
+  }
+
+  .brand-mark svg {
+
+    width: 70px;
+
+    height: 70px;
+
+  }
+
+  .menu-button {
+
+    min-height: 46px;
+
+  }
+
+}
+
+/* ==========================================
+   LANDSCAPE FALLBACK
+   ========================================== */
+
+@media (orientation: landscape)
+  and (max-height: 500px) {
+
+  #app {
+
+    max-width: 700px;
+
+  }
+
+  #game-header {
+
+    min-height: 34px;
+
+  }
+
+  .icon-button {
+
+    width: 32px;
+
+    height: 32px;
+
+  }
+
+  .timer-display {
+
+    font-size: 20px;
+
+  }
+
+  .player-score {
+
+    min-height: 34px;
+
+    flex-direction: row;
+
+    gap: 6px;
+
+  }
+
+  .score-value {
+
+    font-size: 16px;
+
+  }
+
+  .control-button {
+
+    flex-direction: row;
+
+    min-height: 44px;
+
+    gap: 10px;
+
+  }
+
+  .control-icon,
+  .control-symbol {
+
+    width: 22px;
+
+    height: 22px;
+
+  }
+
+  #player-status {
+
+    margin-bottom: 6px;
+
+  }
+
+  .control-hint {
+
+    min-height: 16px;
+
+    padding-top: 3px;
+
+  }
+
+  .arena-name {
+
+    bottom: 2px;
+
+    font-size: 8px;
+
+  }
+
+  .overlay {
+
+    padding-top: 12px;
+
+    padding-bottom: 12px;
+
+  }
+
+  .menu-content {
+
+    gap: 12px;
+
+  }
+
+  .brand-mark {
+
+    display: none;
+
+  }
+
+  .game-title {
+
+    font-size: 30px;
+
+  }
+
+  .menu-description {
+
+    font-size: 10px;
+
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+   ========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+
+    animation-duration: 0.01ms !important;
+
+    transition-duration: 0.01ms !important;
+
+  }
+
 }
