@@ -1,168 +1,28 @@
 /**
  * RICOCHET
- * Canvas Rendering Engine
- * Version: 0.0.1
+ * Canvas Renderer
+ * Version: 0.0.2
  *
- * Flat, architectural visual design.
- * Resolution-independent canvas rendering.
- * No external rendering dependencies.
+ * Flat architectural visuals, directional
+ * facing indicators, motion trails,
+ * impact effects and responsive rendering.
  */
 
 import { CONFIG } from "./config.js";
 
 const R = CONFIG.rendering;
 const W = CONFIG.world;
+const P = CONFIG.player;
+const C = CONFIG.powerups;
 
-// --------------------------------------------------
-// Geometry drawing utilities
-// --------------------------------------------------
-
-function traceShape(ctx, shape) {
-
-  switch (shape.type) {
-
-    case "circle":
-
-      ctx.moveTo(
-        shape.x + shape.radius,
-        shape.y
-      );
-
-      ctx.arc(
-        shape.x,
-        shape.y,
-        shape.radius,
-        0,
-        Math.PI * 2
-      );
-
-      ctx.closePath();
-
-      break;
-
-    case "rectangle":
-
-      ctx.rect(
-        shape.x,
-        shape.y,
-        shape.width,
-        shape.height
-      );
-
-      break;
-
-    case "polygon":
-
-      if (!shape.points.length) return;
-
-      ctx.moveTo(
-        shape.points[0].x,
-        shape.points[0].y
-      );
-
-      for (
-        let i = 1;
-        i < shape.points.length;
-        i++
-      ) {
-
-        ctx.lineTo(
-          shape.points[i].x,
-          shape.points[i].y
-        );
-      }
-
-      ctx.closePath();
-
-      break;
-  }
-}
-
-function drawCircle(
-  ctx,
-  x,
-  y,
-  radius,
-  fill,
-  stroke = null,
-  lineWidth = 1
-) {
-
-  ctx.beginPath();
-
-  ctx.arc(
-    x,
-    y,
-    Math.max(0, radius),
-    0,
-    Math.PI * 2
-  );
-
-  if (fill) {
-    ctx.fillStyle = fill;
-    ctx.fill();
-  }
-
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = lineWidth;
-    ctx.stroke();
-  }
-}
-
-function drawLine(
-  ctx,
-  x1,
-  y1,
-  x2,
-  y2,
-  color,
-  width = 1
-) {
-
-  ctx.beginPath();
-
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-
-  ctx.stroke();
-}
-
-function drawText(
-  ctx,
-  text,
-  x,
-  y,
-  size = 12,
-  color = R.text,
-  weight = 500
-) {
-
-  ctx.font =
-    `${weight} ${size}px system-ui, sans-serif`;
-
-  ctx.fillStyle = color;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  ctx.fillText(text, x, y);
-}
-
-// --------------------------------------------------
-// Renderer
-// --------------------------------------------------
+const TAU = Math.PI * 2;
 
 export class Renderer {
 
   constructor(canvas) {
 
     if (!(canvas instanceof HTMLCanvasElement)) {
-      throw new Error(
-        "Renderer requires a canvas."
-      );
+      throw new Error("Renderer requires a canvas.");
     }
 
     this.canvas = canvas;
@@ -172,14 +32,12 @@ export class Renderer {
     });
 
     if (!this.ctx) {
-      throw new Error(
-        "Canvas rendering is unavailable."
-      );
+      throw new Error("Canvas rendering unavailable.");
     }
 
     this.viewport = {
-      width: 0,
-      height: 0,
+      width: 1,
+      height: 1,
       scale: 1,
       offsetX: 0,
       offsetY: 0,
@@ -189,116 +47,114 @@ export class Renderer {
     this.particles = [];
     this.rings = [];
 
-    this.maximumParticles = 100;
-    this.maximumRings = 20;
+    this.maxParticles = 100;
+    this.maxRings = 20;
 
     this.reducedMotion =
       CONFIG.settings.reducedMotion;
 
-    this.resizeHandler =
-      () => this.resize();
+    this.resizeHandler = () => this.resize();
 
     window.addEventListener(
       "resize",
       this.resizeHandler
     );
 
-    this.resizeObserver = null;
-
-    if (
+    this.resizeObserver =
       typeof ResizeObserver !== "undefined"
-    ) {
+        ? new ResizeObserver(this.resizeHandler)
+        : null;
 
-      this.resizeObserver =
-        new ResizeObserver(
-          () => this.resize()
-        );
-
-      this.resizeObserver.observe(canvas);
-    }
+    this.resizeObserver?.observe(canvas);
 
     this.resize();
   }
 
   // ------------------------------------------------
-  // Resolution and viewport
+  // Responsive canvas
   // ------------------------------------------------
 
   resize() {
 
-    const rect =
+    const rectangle =
       this.canvas.getBoundingClientRect();
 
-    if (
-      rect.width <= 0 ||
-      rect.height <= 0
-    ) {
-      return;
-    }
+    const width = Math.max(
+      1,
+      rectangle.width
+    );
+
+    const height = Math.max(
+      1,
+      rectangle.height
+    );
 
     const dpr = Math.min(
       window.devicePixelRatio || 1,
       CONFIG.simulation.maxDevicePixelRatio
     );
 
-    const width = Math.max(
-      1,
-      Math.round(rect.width * dpr)
-    );
-
-    const height = Math.max(
-      1,
-      Math.round(rect.height * dpr)
-    );
-
-    if (this.canvas.width !== width) {
-      this.canvas.width = width;
-    }
-
-    if (this.canvas.height !== height) {
-      this.canvas.height = height;
-    }
-
     const scale = Math.min(
-      rect.width / W.width,
-      rect.height / W.height
+      width / W.width,
+      height / W.height
     );
+
+    const backingWidth =
+      Math.round(width * dpr);
+
+    const backingHeight =
+      Math.round(height * dpr);
+
+    if (this.canvas.width !== backingWidth) {
+      this.canvas.width = backingWidth;
+    }
+
+    if (this.canvas.height !== backingHeight) {
+      this.canvas.height = backingHeight;
+    }
 
     this.viewport = {
 
-      width: rect.width,
-      height: rect.height,
-
+      width,
+      height,
       scale,
+      dpr,
 
       offsetX:
-        (rect.width - W.width * scale) / 2,
+        (width - W.width * scale) / 2,
 
       offsetY:
-        (rect.height - W.height * scale) / 2,
+        (height - W.height * scale) / 2
 
-      dpr
     };
   }
 
   getViewport() {
+
     return { ...this.viewport };
   }
 
   // ------------------------------------------------
-  // Frame preparation
+  // Frame initialization
   // ------------------------------------------------
 
   beginFrame() {
 
     const ctx = this.ctx;
-    const v = this.viewport;
+
+    const {
+      dpr,
+      scale,
+      offsetX,
+      offsetY
+    } = this.viewport;
 
     ctx.setTransform(
       1, 0, 0, 1, 0, 0
     );
 
     ctx.globalAlpha = 1;
+
     ctx.globalCompositeOperation =
       "source-over";
 
@@ -312,26 +168,84 @@ export class Renderer {
     );
 
     ctx.setTransform(
-      v.scale * v.dpr,
+
+      scale * dpr,
       0,
       0,
-      v.scale * v.dpr,
-      v.offsetX * v.dpr,
-      v.offsetY * v.dpr
+      scale * dpr,
+
+      offsetX * dpr,
+      offsetY * dpr
+
     );
 
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-
-    ctx.shadowBlur = 0;
-    ctx.shadowColor = "transparent";
-
-    ctx.setLineDash([]);
   }
 
   // ------------------------------------------------
-  // Arena surfaces
+  // Arena geometry
   // ------------------------------------------------
+
+  traceShape(shape) {
+
+    const ctx = this.ctx;
+
+    ctx.beginPath();
+
+    switch (shape.type) {
+
+      case "circle":
+
+        ctx.arc(
+          shape.x,
+          shape.y,
+          shape.radius,
+          0,
+          TAU
+        );
+
+        break;
+
+      case "rectangle":
+
+        ctx.rect(
+          shape.x,
+          shape.y,
+          shape.width,
+          shape.height
+        );
+
+        break;
+
+      case "polygon":
+
+        if (!shape.points.length) {
+          return;
+        }
+
+        ctx.moveTo(
+          shape.points[0].x,
+          shape.points[0].y
+        );
+
+        for (
+          let i = 1;
+          i < shape.points.length;
+          i++
+        ) {
+
+          ctx.lineTo(
+            shape.points[i].x,
+            shape.points[i].y
+          );
+        }
+
+        ctx.closePath();
+
+        break;
+    }
+  }
 
   drawArena(arena) {
 
@@ -341,103 +255,71 @@ export class Renderer {
 
     ctx.save();
 
-    // Combine all supported surfaces.
-
-    ctx.beginPath();
-
-    for (const shape of arena.surfaces) {
-      traceShape(ctx, shape);
-    }
+    // Platform surfaces.
 
     ctx.fillStyle = R.platform;
-    ctx.fill();
 
-    // Remove interior holes.
+    for (const surface of arena.surfaces) {
 
-    ctx.globalCompositeOperation =
-      "destination-out";
+      this.traceShape(surface);
 
-    ctx.beginPath();
-
-    for (const hole of arena.holes) {
-      traceShape(ctx, hole);
+      ctx.fill();
     }
 
-    ctx.fill();
-
-    // Restore the background inside holes.
-
-    ctx.globalCompositeOperation =
-      "destination-over";
+    // Interior holes use the same color
+    // as the surrounding background.
 
     ctx.fillStyle = R.background;
 
-    ctx.fillRect(
-      0,
-      0,
-      W.width,
-      W.height
-    );
+    for (const hole of arena.holes) {
 
-    ctx.globalCompositeOperation =
-      "source-over";
+      this.traceShape(hole);
 
-    // Crisp platform boundaries.
-
-    ctx.strokeStyle = R.platformEdge;
-    ctx.lineWidth = R.platformEdgeWidth;
-
-    for (const shape of arena.surfaces) {
-
-      ctx.beginPath();
-      traceShape(ctx, shape);
-      ctx.stroke();
+      ctx.fill();
     }
 
-    // Interior drop-offs.
+    // Architectural edge outlines.
+
+    ctx.strokeStyle = R.platformEdge;
+
+    ctx.lineWidth = R.platformEdgeWidth;
+
+    for (const surface of arena.surfaces) {
+
+      this.traceShape(surface);
+
+      ctx.stroke();
+    }
 
     for (const hole of arena.holes) {
 
+      this.traceShape(hole);
+
+      ctx.stroke();
+    }
+
+    // Solid barriers.
+
+    ctx.strokeStyle = R.barrier;
+
+    for (const wall of arena.barriers) {
+
+      ctx.lineWidth = wall.thickness;
+
       ctx.beginPath();
-      traceShape(ctx, hole);
+
+      ctx.moveTo(wall.x1, wall.y1);
+
+      ctx.lineTo(wall.x2, wall.y2);
+
       ctx.stroke();
     }
 
     ctx.restore();
-
-    this.drawBarriers(arena.barriers);
   }
 
   // ------------------------------------------------
-  // Solid barriers
-  // ------------------------------------------------
-
-  drawBarriers(barriers = []) {
-
-    const ctx = this.ctx;
-
-    ctx.save();
-
-    ctx.lineCap = "round";
-
-    for (const wall of barriers) {
-
-      drawLine(
-        ctx,
-        wall.x1,
-        wall.y1,
-        wall.x2,
-        wall.y2,
-        R.barrier,
-        wall.thickness
-      );
-    }
-
-    ctx.restore();
-  }
-
-  // ------------------------------------------------
-  // Short motion trails
+  // Restrained motion trails
   // ------------------------------------------------
 
   drawTrail(body, color, maximumDistance) {
@@ -452,72 +334,167 @@ export class Renderer {
 
     const ctx = this.ctx;
 
+    const points = [
+      ...body.trail,
+      { x: body.x, y: body.y }
+    ];
+
+    let remaining = maximumDistance;
+
     ctx.save();
 
-    let accumulatedDistance = 0;
+    ctx.strokeStyle = color;
 
-    let previous = {
-      x: body.x,
-      y: body.y
-    };
+    ctx.lineWidth = Math.max(
+      1,
+      body.radius * 0.3
+    );
 
     for (
-      let i = body.trail.length - 1;
-      i >= 0;
+      let i = points.length - 1;
+      i > 0 && remaining > 0;
       i--
     ) {
 
-      const point = body.trail[i];
+      const a = points[i];
+      const b = points[i - 1];
 
-      const segmentLength = Math.hypot(
-        previous.x - point.x,
-        previous.y - point.y
+      const length = Math.hypot(
+        b.x - a.x,
+        b.y - a.y
       );
 
-      if (segmentLength < 0.01) {
-        continue;
-      }
+      if (length < 0.001) continue;
 
-      const remaining =
-        maximumDistance -
-        accumulatedDistance;
-
-      if (remaining <= 0) break;
-
-      const ratio = Math.min(
+      const fraction = Math.min(
         1,
-        remaining / segmentLength
+        remaining / length
       );
-
-      const endX =
-        previous.x +
-        (point.x - previous.x) * ratio;
-
-      const endY =
-        previous.y +
-        (point.y - previous.y) * ratio;
 
       ctx.globalAlpha =
-        R.trailOpacity *
-        (1 -
-          accumulatedDistance /
-          maximumDistance);
 
-      drawLine(
-        ctx,
-        previous.x,
-        previous.y,
-        endX,
-        endY,
-        color,
-        Math.max(1, body.radius * 0.4)
+        R.trailOpacity *
+
+        remaining / maximumDistance;
+
+      ctx.beginPath();
+
+      ctx.moveTo(a.x, a.y);
+
+      ctx.lineTo(
+
+        a.x + (b.x - a.x) * fraction,
+
+        a.y + (b.y - a.y) * fraction
+
       );
 
-      accumulatedDistance +=
-        segmentLength * ratio;
+      ctx.stroke();
 
-      previous = point;
+      remaining -= length;
     }
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------
+  // Persistent directional facing
+  // ------------------------------------------------
+
+  drawFacingIndicator(player) {
+
+    const ctx = this.ctx;
+
+    const angle = Number.isFinite(
+      player.facingAngle
+    )
+
+      ? player.facingAngle
+
+      : Math.atan2(
+
+          player.facingY ?? 1,
+
+          player.facingX ?? 0
+
+        );
+
+    const radius = player.radius;
+
+    ctx.save();
+
+    ctx.translate(
+      player.x,
+      player.y
+    );
+
+    ctx.rotate(angle);
+
+    // Internal directional chevron.
+
+    ctx.strokeStyle = R.background;
+
+    ctx.lineWidth = Math.max(
+      1.5,
+      radius * 0.22
+    );
+
+    ctx.beginPath();
+
+    ctx.moveTo(
+      -radius * 0.30,
+      -radius * 0.44
+    );
+
+    ctx.lineTo(
+      radius * 0.42,
+      0
+    );
+
+    ctx.lineTo(
+      -radius * 0.30,
+      radius * 0.44
+    );
+
+    ctx.stroke();
+
+    // External directional marker.
+    // The human marker is slightly larger.
+
+    const offset = radius + 4;
+
+    const markerSize = player.human
+      ? 5
+      : 3.5;
+
+    ctx.strokeStyle = player.color;
+
+    ctx.lineWidth = player.human
+      ? 2.2
+      : 1.6;
+
+    ctx.globalAlpha = player.human
+      ? 1
+      : 0.85;
+
+    ctx.beginPath();
+
+    ctx.moveTo(
+      offset,
+      -markerSize * 0.65
+    );
+
+    ctx.lineTo(
+      offset + markerSize,
+      0
+    );
+
+    ctx.lineTo(
+      offset,
+      markerSize * 0.65
+    );
+
+    ctx.stroke();
 
     ctx.restore();
   }
@@ -528,14 +505,9 @@ export class Renderer {
 
   drawPlayer(player) {
 
+    if (!player.alive) return;
+
     const ctx = this.ctx;
-
-    if (!player.alive) {
-      this.drawFallingPlayer(player);
-      return;
-    }
-
-    ctx.save();
 
     this.drawTrail(
       player,
@@ -543,127 +515,195 @@ export class Renderer {
       18
     );
 
-    // Flat player body.
+    ctx.save();
 
-    drawCircle(
-      ctx,
+    // Spawn protection ring.
+
+    if (player.protection > 0) {
+
+      ctx.strokeStyle = player.color;
+
+      ctx.globalAlpha = 0.35;
+
+      ctx.lineWidth = 1.5;
+
+      ctx.beginPath();
+
+      ctx.arc(
+
+        player.x,
+
+        player.y,
+
+        player.radius + 5,
+
+        0,
+
+        TAU
+
+      );
+
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+    }
+
+    // Active power-up ring.
+
+    if (player.activePowerup) {
+
+      const definition =
+        C.types[player.activePowerup];
+
+      ctx.strokeStyle =
+
+        definition?.color ??
+
+        player.color;
+
+      ctx.lineWidth =
+
+        player.shieldHits > 0
+
+          ? 2.5
+
+          : 1.5;
+
+      ctx.beginPath();
+
+      ctx.arc(
+
+        player.x,
+
+        player.y,
+
+        player.radius + 3,
+
+        0,
+
+        TAU
+
+      );
+
+      ctx.stroke();
+    }
+
+    // Flat ball body.
+
+    ctx.fillStyle = player.color;
+
+    ctx.beginPath();
+
+    ctx.arc(
+
       player.x,
+
       player.y,
+
       player.radius,
-      player.color,
-      player.human
-        ? "#e0e8ef"
-        : "#20262d",
-      R.playerOutlineWidth
+
+      0,
+
+      TAU
+
     );
+
+    ctx.fill();
+
+    ctx.strokeStyle = R.text;
+
+    ctx.globalAlpha = player.human
+      ? 0.9
+      : 0.55;
+
+    ctx.lineWidth = R.playerOutlineWidth;
+
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+
+    // Directional facing marker.
+
+    this.drawFacingIndicator(player);
+
+    // Movement recharge arc.
+
+    const duration = Math.max(
+
+      0.001,
+
+      P.impulseCooldown *
+
+      (player.cooldownMultiplier ?? 1)
+
+    );
+
+    const charge = Math.max(
+
+      0,
+
+      Math.min(
+
+        1,
+
+        1 - player.impulseCooldown / duration
+
+      )
+
+    );
+
+    if (charge < 1) {
+
+      ctx.strokeStyle = R.text;
+
+      ctx.globalAlpha = 0.65;
+
+      ctx.lineWidth = 1.3;
+
+      ctx.beginPath();
+
+      ctx.arc(
+
+        player.x,
+
+        player.y,
+
+        player.radius + 2,
+
+        -Math.PI / 2,
+
+        -Math.PI / 2 + TAU * charge
+
+      );
+
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+    }
 
     // Human player identification.
 
     if (player.human) {
 
-      drawText(
-        ctx,
+      ctx.fillStyle = R.text;
+
+      ctx.font =
+
+        "600 10px system-ui, sans-serif";
+
+      ctx.textAlign = "center";
+
+      ctx.textBaseline = "top";
+
+      ctx.fillText(
+
         "YOU",
+
         player.x,
-        player.y + player.radius + 13,
-        10,
-        R.text,
-        600
+
+        player.y + player.radius + 11
+
       );
-    }
-
-    // Temporary spawn protection.
-
-    if (player.protection > 0) {
-
-      ctx.globalAlpha = 0.5;
-
-      drawCircle(
-        ctx,
-        player.x,
-        player.y,
-        player.radius + 4,
-        null,
-        R.text,
-        1
-      );
-
-      ctx.globalAlpha = 1;
-    }
-
-    // Shield indicator.
-
-    if (player.shieldHits > 0) {
-
-      drawCircle(
-        ctx,
-        player.x,
-        player.y,
-        player.radius + 5,
-        null,
-        CONFIG.powerups.types.shield.color,
-        2
-      );
-    }
-
-    // Active power-up indicator.
-
-    if (
-      player.activePowerup &&
-      player.activePowerup !== "shield"
-    ) {
-
-      const power =
-        CONFIG.powerups.types[
-          player.activePowerup
-        ];
-
-      if (power) {
-
-        drawCircle(
-          ctx,
-          player.x,
-          player.y,
-          player.radius + 4,
-          null,
-          power.color,
-          1.5
-        );
-      }
-    }
-
-    // Movement recharge arc.
-
-    if (player.impulseCooldown > 0) {
-
-      const duration =
-        CONFIG.player.impulseCooldown *
-        player.cooldownMultiplier;
-
-      const progress = Math.max(
-        0,
-        Math.min(
-          1,
-          1 -
-          player.impulseCooldown /
-          Math.max(duration, 0.001)
-        )
-      );
-
-      ctx.beginPath();
-
-      ctx.arc(
-        player.x,
-        player.y,
-        player.radius + 3,
-        -Math.PI / 2,
-        -Math.PI / 2 +
-          Math.PI * 2 * progress
-      );
-
-      ctx.strokeStyle = player.color;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
     }
 
     ctx.restore();
@@ -675,23 +715,30 @@ export class Renderer {
 
   drawFallingPlayer(player) {
 
-    const duration =
-      CONFIG.player.fallAnimationDuration;
+    if (player.alive) return;
+
+    const progress = Math.min(
+
+      1,
+
+      player.fallTime /
+
+      Math.max(
+
+        0.001,
+
+        P.fallAnimationDuration
+
+      )
+
+    );
 
     if (
-      this.reducedMotion ||
-      player.fallTime >= duration
+      progress >= 1 ||
+      this.reducedMotion
     ) {
       return;
     }
-
-    const progress = Math.max(
-      0,
-      Math.min(
-        1,
-        player.fallTime / duration
-      )
-    );
 
     const ctx = this.ctx;
 
@@ -699,19 +746,31 @@ export class Renderer {
 
     ctx.globalAlpha = 1 - progress;
 
-    drawCircle(
-      ctx,
-      player.x +
-        player.vx * player.fallTime * 0.25,
+    ctx.fillStyle = player.color;
 
-      player.y +
-        player.vy * player.fallTime * 0.25,
+    ctx.beginPath();
 
-      player.radius *
-        (1 - progress * 0.8),
+    ctx.arc(
 
-      player.color
+      player.x,
+
+      player.y,
+
+      Math.max(
+
+        0.1,
+
+        player.radius * (1 - progress * 0.8)
+
+      ),
+
+      0,
+
+      TAU
+
     );
+
+    ctx.fill();
 
     ctx.restore();
   }
@@ -725,77 +784,122 @@ export class Renderer {
     if (!projectile.alive) return;
 
     this.drawTrail(
+
       projectile,
+
       R.projectile,
+
       12
+
     );
 
-    drawCircle(
-      this.ctx,
+    const ctx = this.ctx;
+
+    ctx.save();
+
+    ctx.fillStyle = R.projectile;
+
+    ctx.beginPath();
+
+    ctx.arc(
+
       projectile.x,
+
       projectile.y,
+
       projectile.radius,
-      R.projectile
+
+      0,
+
+      TAU
+
     );
+
+    ctx.fill();
+
+    ctx.restore();
   }
 
   // ------------------------------------------------
-  // Power-up capsule
+  // Contested power-up capsule
   // ------------------------------------------------
 
   drawCapsule(capsule) {
 
-    if (!capsule || !capsule.alive) {
-      return;
-    }
-
-    const power =
-      CONFIG.powerups.types[capsule.type];
-
-    if (!power) return;
+    if (!capsule?.alive) return;
 
     const ctx = this.ctx;
 
-    const width =
-      CONFIG.powerups.capsuleWidth;
+    const definition =
 
-    const height =
-      CONFIG.powerups.capsuleHeight;
+      C.types[capsule.type];
+
+    const width = C.capsuleWidth;
+
+    const height = C.capsuleHeight;
 
     ctx.save();
 
     ctx.translate(
+
       capsule.x,
+
       capsule.y
+
     );
 
-    ctx.fillStyle = power.color;
+    ctx.fillStyle =
+
+      definition?.color ??
+
+      R.mutedText;
 
     ctx.fillRect(
+
       -width / 2,
+
       -height / 2,
+
       width,
+
       height
+
     );
 
     ctx.strokeStyle = R.text;
-    ctx.lineWidth = 0.75;
+
+    ctx.lineWidth = 1;
 
     ctx.strokeRect(
+
       -width / 2,
+
       -height / 2,
+
       width,
+
       height
+
     );
 
-    drawText(
-      ctx,
-      power.symbol,
+    ctx.fillStyle = R.background;
+
+    ctx.font =
+
+      "700 10px system-ui, sans-serif";
+
+    ctx.textAlign = "center";
+
+    ctx.textBaseline = "middle";
+
+    ctx.fillText(
+
+      definition?.symbol ?? "?",
+
       0,
-      0,
-      10,
-      R.background,
-      800
+
+      0
+
     );
 
     ctx.restore();
@@ -807,12 +911,7 @@ export class Renderer {
 
   drawDropWarning(warning) {
 
-    if (
-      !warning ||
-      !warning.position
-    ) {
-      return;
-    }
+    if (!warning?.position) return;
 
     const ctx = this.ctx;
 
@@ -820,123 +919,157 @@ export class Renderer {
 
     ctx.save();
 
+    ctx.strokeStyle = R.text;
+
+    ctx.globalAlpha = 0.65;
+
+    ctx.lineWidth = 1.5;
+
     ctx.setLineDash([4, 4]);
 
-    drawCircle(
-      ctx,
-      x,
-      y,
-      22,
-      null,
-      "#d3a04e",
-      1.5
-    );
+    ctx.beginPath();
+
+    ctx.arc(x, y, 22, 0, TAU);
+
+    ctx.stroke();
 
     ctx.setLineDash([]);
 
-    drawLine(
-      ctx,
-      x - 5,
-      y,
-      x + 5,
-      y,
-      "#d3a04e"
-    );
+    ctx.beginPath();
 
-    drawLine(
-      ctx,
-      x,
-      y - 5,
-      x,
-      y + 5,
-      "#d3a04e"
-    );
+    ctx.moveTo(x - 28, y);
+    ctx.lineTo(x - 16, y);
 
-    drawText(
-      ctx,
+    ctx.moveTo(x + 16, y);
+    ctx.lineTo(x + 28, y);
+
+    ctx.moveTo(x, y - 28);
+    ctx.lineTo(x, y - 16);
+
+    ctx.moveTo(x, y + 16);
+    ctx.lineTo(x, y + 28);
+
+    ctx.stroke();
+
+    ctx.fillStyle = R.text;
+
+    ctx.font =
+
+      "600 10px system-ui, sans-serif";
+
+    ctx.textAlign = "center";
+
+    ctx.textBaseline = "bottom";
+
+    ctx.fillText(
+
       "INCOMING",
+
       x,
-      y - 34,
-      10,
-      "#d3a04e",
-      600
+
+      y - 32
+
     );
 
     ctx.restore();
   }
 
   // ------------------------------------------------
-  // Aiming guide
+  // Movement trajectory
   // ------------------------------------------------
 
   drawTrajectory(trajectory, player) {
 
     if (
       !trajectory ||
-      !trajectory.dots ||
-      !player ||
-      !player.alive
+      !player?.alive
     ) {
       return;
     }
 
     const ctx = this.ctx;
 
-    const color = trajectory.ready
-      ? trajectory.mode === "move"
-        ? player.color
-        : R.projectile
-      : R.mutedText;
-
     ctx.save();
+
+    ctx.fillStyle = player.color;
 
     for (const dot of trajectory.dots) {
 
       ctx.globalAlpha =
-        dot.opacity *
-        (trajectory.ready ? 1 : 0.35);
 
-      drawCircle(
-        ctx,
+        Math.max(
+
+          0,
+
+          Math.min(
+
+            1,
+
+            dot.opacity * 0.75
+
+          )
+
+        );
+
+      ctx.beginPath();
+
+      ctx.arc(
+
         dot.x,
+
         dot.y,
-        2,
-        color
+
+        trajectory.ready ? 2 : 1.5,
+
+        0,
+
+        TAU
+
       );
+
+      ctx.fill();
     }
 
     ctx.restore();
   }
 
   // ------------------------------------------------
-  // Minimal impact effects
+  // Impact particles
   // ------------------------------------------------
 
-  addImpact(x, y, color, strength = 1) {
-
-    if (this.reducedMotion) return;
+  addParticles(
+    x,
+    y,
+    color,
+    count = R.impactParticles
+  ) {
 
     if (
+      this.reducedMotion ||
       !Number.isFinite(x) ||
       !Number.isFinite(y)
     ) {
       return;
     }
 
-    const count = Math.min(
-      R.impactParticles,
-      this.maximumParticles -
-        this.particles.length
-    );
-
     for (let i = 0; i < count; i++) {
 
-      const angle =
-        Math.random() * Math.PI * 2;
+      if (
+        this.particles.length >=
+        this.maxParticles
+      ) {
+        break;
+      }
+
+      const angle = Math.random() * TAU;
 
       const speed =
-        (25 + Math.random() * 45) *
-        Math.min(2, strength);
+
+        25 + Math.random() * 65;
+
+      const lifetime =
+
+        R.impactParticleLifetime;
 
       this.particles.push({
 
@@ -944,36 +1077,54 @@ export class Renderer {
         y,
 
         vx: Math.cos(angle) * speed,
+
         vy: Math.sin(angle) * speed,
 
         color,
+
+        radius: 1 + Math.random(),
+
         age: 0,
 
-        lifetime:
-          R.impactParticleLifetime
+        lifetime
+
       });
     }
   }
 
-  addRing(x, y, radius, color) {
+  addRing(
+    x,
+    y,
+    color,
+    radius = 20,
+    lifetime = 0.2
+  ) {
 
     if (
       this.reducedMotion ||
-      this.rings.length >=
-        this.maximumRings
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      this.rings.length >= this.maxRings
     ) {
       return;
     }
 
     this.rings.push({
+
       x,
       y,
-      radius,
       color,
-      age: 0,
-      lifetime: 0.3
+      radius,
+      lifetime,
+
+      age: 0
+
     });
   }
+
+  // ------------------------------------------------
+  // Physics event visualization
+  // ------------------------------------------------
 
   handleEvents(events = []) {
 
@@ -983,38 +1134,44 @@ export class Renderer {
 
         case "collision":
 
-          this.addImpact(
+          this.addParticles(
+
             event.x,
+
             event.y,
-            R.text,
-            Math.max(
-              0.5,
-              Math.min(
-                2,
-                event.strength / 150
-              )
-            )
+
+            R.mutedText
+
           );
 
           break;
 
         case "projectileHit":
 
-          this.addImpact(
+          this.addParticles(
+
             event.x,
+
             event.y,
+
             R.projectile
+
           );
 
           break;
 
         case "ricochet":
 
-          this.addImpact(
+          this.addParticles(
+
             event.x,
+
             event.y,
+
             R.barrier,
-            0.5
+
+            3
+
           );
 
           break;
@@ -1022,10 +1179,15 @@ export class Renderer {
         case "shield":
 
           this.addRing(
+
             event.x,
+
             event.y,
-            25,
-            CONFIG.powerups.types.shield.color
+
+            C.types.shield.color,
+
+            22
+
           );
 
           break;
@@ -1033,20 +1195,54 @@ export class Renderer {
         case "blast":
 
           this.addRing(
+
             event.x,
+
             event.y,
-            event.radius,
-            "#d3a04e"
+
+            C.types.blast.color,
+
+            event.radius ?? 100,
+
+            0.3
+
           );
 
           break;
 
         case "capsuleHit":
 
-          this.addImpact(
+          this.addParticles(
+
             event.x,
+
             event.y,
-            "#d3a04e"
+
+            R.text,
+
+            3
+
+          );
+
+          break;
+
+        case "edgeProtected":
+
+          // Subtle confirmation that the
+          // soft boundary stopped movement.
+
+          this.addRing(
+
+            event.x,
+
+            event.y,
+
+            R.mutedText,
+
+            15,
+
+            0.15
+
           );
 
           break;
@@ -1054,35 +1250,38 @@ export class Renderer {
     }
   }
 
-  updateEffects(dt) {
+  // ------------------------------------------------
+  // Effects simulation
+  // ------------------------------------------------
 
-    if (
-      !Number.isFinite(dt) ||
-      dt <= 0
-    ) {
-      return;
-    }
+  updateEffects(dt) {
 
     for (const particle of this.particles) {
 
       particle.age += dt;
 
       particle.x += particle.vx * dt;
+
       particle.y += particle.vy * dt;
     }
 
-    this.particles =
-      this.particles.filter(
-        particle =>
-          particle.age < particle.lifetime
-      );
+    this.particles = this.particles.filter(
+
+      particle =>
+
+        particle.age < particle.lifetime
+
+    );
 
     for (const ring of this.rings) {
+
       ring.age += dt;
     }
 
     this.rings = this.rings.filter(
+
       ring => ring.age < ring.lifetime
+
     );
   }
 
@@ -1094,59 +1293,147 @@ export class Renderer {
 
     for (const particle of this.particles) {
 
-      ctx.globalAlpha =
-        1 -
-        particle.age / particle.lifetime;
+      ctx.globalAlpha = Math.max(
+
+        0,
+
+        1 - particle.age / particle.lifetime
+
+      );
 
       ctx.fillStyle = particle.color;
 
-      ctx.fillRect(
-        particle.x - 1,
-        particle.y - 1,
-        2,
-        2
+      ctx.beginPath();
+
+      ctx.arc(
+
+        particle.x,
+
+        particle.y,
+
+        particle.radius,
+
+        0,
+
+        TAU
+
       );
+
+      ctx.fill();
     }
 
     for (const ring of this.rings) {
 
       const progress =
+
         ring.age / ring.lifetime;
 
-      ctx.globalAlpha = 1 - progress;
+      ctx.globalAlpha =
 
-      drawCircle(
-        ctx,
+        (1 - progress) * 0.65;
+
+      ctx.strokeStyle = ring.color;
+
+      ctx.lineWidth = 1.5;
+
+      ctx.beginPath();
+
+      ctx.arc(
+
         ring.x,
+
         ring.y,
-        ring.radius * progress,
-        null,
-        ring.color,
-        1.5
+
+        Math.max(
+
+          0.1,
+
+          ring.radius * progress
+
+        ),
+
+        0,
+
+        TAU
+
       );
+
+      ctx.stroke();
     }
 
     ctx.restore();
   }
 
+  clearEffects() {
+
+    this.particles = [];
+
+    this.rings = [];
+  }
+
+  setReducedMotion(enabled) {
+
+    this.reducedMotion = Boolean(enabled);
+
+    if (this.reducedMotion) {
+
+      this.clearEffects();
+    }
+  }
+
   // ------------------------------------------------
-  // Round countdown
+  // Countdown
   // ------------------------------------------------
 
-  drawCountdown(value) {
+  drawCountdown(countdown) {
+
+    if (
+      countdown === null ||
+      countdown === undefined
+    ) {
+      return;
+    }
 
     const ctx = this.ctx;
 
     ctx.save();
 
-    drawText(
-      ctx,
-      String(value),
+    ctx.fillStyle = R.background;
+
+    ctx.globalAlpha = 0.85;
+
+    ctx.fillRect(
+
+      W.centerX - 48,
+
+      W.centerY - 48,
+
+      96,
+
+      96
+
+    );
+
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = R.text;
+
+    ctx.font =
+
+      "700 64px system-ui, sans-serif";
+
+    ctx.textAlign = "center";
+
+    ctx.textBaseline = "middle";
+
+    ctx.fillText(
+
+      String(countdown),
+
       W.centerX,
-      W.centerY,
-      56,
-      R.text,
-      700
+
+      W.centerY
+
     );
 
     ctx.restore();
@@ -1156,45 +1443,72 @@ export class Renderer {
   // Round announcements
   // ------------------------------------------------
 
-  drawAnnouncement(
-    title,
-    subtitle = ""
-  ) {
+  drawAnnouncement(announcement) {
+
+    if (!announcement?.title) return;
 
     const ctx = this.ctx;
 
     ctx.save();
 
-    ctx.fillStyle =
-      "rgba(16, 19, 24, 0.9)";
+    ctx.fillStyle = R.background;
+
+    ctx.globalAlpha = 0.9;
 
     ctx.fillRect(
-      30,
-      W.centerY - 45,
-      W.width - 60,
-      90
+
+      W.centerX - 160,
+
+      W.centerY - 42,
+
+      320,
+
+      84
+
     );
 
-    drawText(
-      ctx,
-      title,
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = R.text;
+
+    ctx.font =
+
+      "700 27px system-ui, sans-serif";
+
+    ctx.textAlign = "center";
+
+    ctx.textBaseline = "middle";
+
+    ctx.fillText(
+
+      announcement.title,
+
       W.centerX,
-      W.centerY - 8,
-      25,
-      R.text,
-      700
+
+      W.centerY - 10,
+
+      300
+
     );
 
-    if (subtitle) {
+    if (announcement.subtitle) {
 
-      drawText(
-        ctx,
-        subtitle,
+      ctx.fillStyle = R.mutedText;
+
+      ctx.font =
+
+        "500 12px system-ui, sans-serif";
+
+      ctx.fillText(
+
+        announcement.subtitle,
+
         W.centerX,
-        W.centerY + 22,
-        13,
-        R.mutedText,
-        500
+
+        W.centerY + 19,
+
+        300
+
       );
     }
 
@@ -1202,10 +1516,10 @@ export class Renderer {
   }
 
   // ------------------------------------------------
-  // Optional development diagnostics
+  // Debug overlays
   // ------------------------------------------------
 
-  drawDebug(world, fps) {
+  drawDebug(world, options) {
 
     if (!CONFIG.debug.enabled) return;
 
@@ -1215,13 +1529,22 @@ export class Renderer {
 
     if (CONFIG.debug.showFPS) {
 
-      drawText(
-        ctx,
-        `${Math.round(fps || 0)} FPS`,
-        45,
-        15,
-        12,
-        "#59b88b"
+      ctx.fillStyle = R.text;
+
+      ctx.font = "12px monospace";
+
+      ctx.textAlign = "left";
+
+      ctx.textBaseline = "top";
+
+      ctx.fillText(
+
+        `FPS: ${Math.round(options.fps ?? 0)}`,
+
+        8,
+
+        8
+
       );
     }
 
@@ -1229,34 +1552,50 @@ export class Renderer {
 
       if (!player.alive) continue;
 
-      if (
-        CONFIG.debug.showCollisionBounds
-      ) {
+      if (CONFIG.debug.showCollisionBounds) {
 
-        drawCircle(
-          ctx,
+        ctx.strokeStyle = "#ffffff";
+
+        ctx.lineWidth = 0.8;
+
+        ctx.beginPath();
+
+        ctx.arc(
+
           player.x,
+
           player.y,
+
           player.radius,
-          null,
-          "#ff5555",
-          0.75
+
+          0,
+
+          TAU
+
         );
+
+        ctx.stroke();
       }
 
-      if (
-        CONFIG.debug.showVelocityVectors
-      ) {
+      if (CONFIG.debug.showVelocityVectors) {
 
-        drawLine(
-          ctx,
-          player.x,
-          player.y,
+        ctx.strokeStyle = "#ffffff";
+
+        ctx.lineWidth = 1;
+
+        ctx.beginPath();
+
+        ctx.moveTo(player.x, player.y);
+
+        ctx.lineTo(
+
           player.x + player.vx * 0.15,
-          player.y + player.vy * 0.15,
-          "#59b88b",
-          1
+
+          player.y + player.vy * 0.15
+
         );
+
+        ctx.stroke();
       }
     }
 
@@ -1264,20 +1603,14 @@ export class Renderer {
   }
 
   // ------------------------------------------------
-  // Main render pipeline
+  // Complete render pipeline
   // ------------------------------------------------
 
   render(world, options = {}) {
 
     this.beginFrame();
 
-    if (!world || !world.arena) {
-      return;
-    }
-
-    const ctx = this.ctx;
-
-    ctx.save();
+    if (!world) return;
 
     this.drawArena(world.arena);
 
@@ -1288,91 +1621,68 @@ export class Renderer {
     this.drawCapsule(world.capsule);
 
     for (const projectile of world.projectiles) {
+
       this.drawProjectile(projectile);
     }
 
     for (const player of world.players) {
 
       if (!player.alive) {
-        this.drawPlayer(player);
+
+        this.drawFallingPlayer(player);
       }
     }
 
     for (const player of world.players) {
 
       if (player.alive) {
+
         this.drawPlayer(player);
       }
     }
 
     const human = world.players.find(
+
       player => player.human
+
     );
 
     this.drawTrajectory(
+
       options.trajectory,
+
       human
+
     );
 
     this.drawEffects();
 
-    this.drawDebug(
-      world,
-      options.fps
+    this.drawDebug(world, options);
+
+    this.drawCountdown(
+      options.countdown
     );
 
-    if (
-      options.countdown !== undefined &&
-      options.countdown !== null
-    ) {
-
-      this.drawCountdown(
-        options.countdown
-      );
-    }
-
-    if (options.announcement) {
-
-      this.drawAnnouncement(
-        options.announcement.title,
-        options.announcement.subtitle
-      );
-    }
-
-    ctx.restore();
+    this.drawAnnouncement(
+      options.announcement
+    );
   }
 
   // ------------------------------------------------
-  // Accessibility and cleanup
+  // Resource cleanup
   // ------------------------------------------------
-
-  setReducedMotion(enabled) {
-
-    this.reducedMotion = Boolean(enabled);
-
-    if (this.reducedMotion) {
-      this.clearEffects();
-    }
-  }
-
-  clearEffects() {
-
-    this.particles = [];
-    this.rings = [];
-  }
 
   destroy() {
 
     window.removeEventListener(
+
       "resize",
+
       this.resizeHandler
+
     );
 
-    if (this.resizeObserver) {
-
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
+    this.resizeObserver?.disconnect();
 
     this.clearEffects();
   }
