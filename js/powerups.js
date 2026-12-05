@@ -1,97 +1,82 @@
 /**
  * RICOCHET
  * Contested Power-Up System
- * Version: 0.0.1
- *
- * Match-level drop scheduling.
- * Physical collectible capsules.
- * Temporary abilities and single-use effects.
+ * Version: 0.0.3
  */
 
 import { CONFIG } from "./config.js";
 
 import {
   createCapsule,
+  applyRadialBlast,
   emitEvent,
-  applyRadialBlast
+  distance,
+  clamp
 } from "./physics.js";
 
 import {
-  getPowerupPosition,
+  isOnPlatform,
   isSafePosition
 } from "./arenas.js";
 
-const C = CONFIG.powerups;
-const P = CONFIG.player;
-const B = CONFIG.projectile;
+const P = CONFIG.powerups;
 
-// --------------------------------------------------
-// Power-up catalog
-// --------------------------------------------------
+export const POWERUP_TYPES = Object.freeze(
+  Object.keys(P.types)
+);
 
-export const POWERUP_TYPES =
-  Object.keys(C.types);
+// ==========================================
+// POWER-UP DEFINITIONS
+// ==========================================
 
 export function getPowerupDefinition(type) {
-
-  if (
-    !Object.prototype.hasOwnProperty.call(
-      C.types,
-      type
-    )
-  ) {
-    return null;
-  }
-
-  return C.types[type];
+  return P.types[type] ?? null;
 }
 
 export function getPowerupCatalog() {
-
   return POWERUP_TYPES.map(type => ({
-
-    type,
-
-    ...C.types[type]
-
+    ...P.types[type],
+    type
   }));
 }
 
-export function randomPowerup(
-  excluded = []
-) {
-
+export function randomPowerup(excluded = []) {
   const available = POWERUP_TYPES.filter(
     type => !excluded.includes(type)
   );
 
-  const pool = available.length
-    ? available
-    : POWERUP_TYPES;
+  if (!available.length) {
+    return null;
+  }
 
-  if (!pool.length) return null;
-
-  return pool[
-    Math.floor(Math.random() * pool.length)
+  return available[
+    Math.floor(Math.random() * available.length)
   ];
 }
 
-// --------------------------------------------------
-// Player modifier management
-// --------------------------------------------------
+function randomBetween(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+// ==========================================
+// PLAYER MODIFIERS
+// ==========================================
 
 export function resetPowerupModifiers(player) {
+  if (!player) return;
 
   player.radius =
-    player.baseRadius ?? P.radius;
+    player.baseRadius ?? CONFIG.player.radius;
 
   player.mass =
-    player.baseMass ?? P.mass;
+    player.baseMass ?? CONFIG.player.mass;
 
   player.cooldownMultiplier = 1;
+  player.accelerationMultiplier = 1;
+  player.speedMultiplier = 1;
 
   player.projectileBounces =
-    B.maxBounces;
+    CONFIG.projectile.maxBounces;
 
   player.shieldHits = 0;
 }
@@ -101,24 +86,26 @@ export function clearActivePowerup(
   player,
   reason = "expired"
 ) {
+  if (!player) return false;
 
   const previous = player.activePowerup;
-
-  resetPowerupModifiers(player);
 
   player.activePowerup = null;
   player.powerupTime = 0;
 
+  resetPowerupModifiers(player);
+
   if (previous && world) {
-
     emitEvent(world, "powerupEnded", {
-
       playerId: player.id,
       powerup: previous,
-      reason
-
+      reason,
+      x: player.x,
+      y: player.y
     });
   }
+
+  return Boolean(previous);
 }
 
 export function clearPlayerPowerups(
@@ -126,43 +113,73 @@ export function clearPlayerPowerups(
   player,
   reason = "reset"
 ) {
+  if (!player) return;
+
+  player.powerup = null;
 
   clearActivePowerup(
     world,
     player,
     reason
   );
-
-  player.powerup = null;
 }
 
-// --------------------------------------------------
-// Activation eligibility
-// --------------------------------------------------
+// ==========================================
+// ACTIVATION VALIDATION
+// ==========================================
 
 export function canActivatePowerup(player) {
-
   return Boolean(
-
-    C.enabled &&
-    player &&
-    player.alive &&
+    player?.alive &&
     player.powerup &&
     !player.activePowerup &&
     getPowerupDefinition(player.powerup)
-
   );
 }
 
-// --------------------------------------------------
-// Power-up activation
-// --------------------------------------------------
+function canExpandPlayer(
+  world,
+  player,
+  radius
+) {
+  if (
+    !isSafePosition(
+      world.arena,
+      player.x,
+      player.y,
+      radius
+    )
+  ) {
+    return false;
+  }
+
+  for (const other of world.players) {
+    if (
+      !other.alive ||
+      other.id === player.id
+    ) {
+      continue;
+    }
+
+    if (
+      distance(player, other) <
+      radius + other.radius
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// ==========================================
+// POWER-UP ACTIVATION
+// ==========================================
 
 export function activatePowerup(
   world,
   player
 ) {
-
   if (
     !world ||
     !canActivatePowerup(player)
@@ -175,158 +192,151 @@ export function activatePowerup(
   const definition =
     getPowerupDefinition(type);
 
-  // Prevent size changes from embedding
-  // a player in a barrier or exposed edge.
+  if (!definition) return false;
 
   if (type === "giant") {
-
-    const expandedRadius =
+    const radius =
       player.baseRadius *
-      definition.radiusMultiplier;
+      (definition.radiusMultiplier ?? 1.6);
 
     if (
-      !isSafePosition(
-        world.arena,
-        player.x,
-        player.y,
-        expandedRadius
+      !canExpandPlayer(
+        world,
+        player,
+        radius
       )
     ) {
+      emitEvent(world, "powerupBlocked", {
+        playerId: player.id,
+        powerup: type,
+        reason: "insufficientSpace",
+        x: player.x,
+        y: player.y
+      });
+
       return false;
     }
-
-    const overlaps = world.players.some(
-      other =>
-
-        other.alive &&
-        other.id !== player.id &&
-
-        Math.hypot(
-          other.x - player.x,
-          other.y - player.y
-        ) < expandedRadius + other.radius
-    );
-
-    if (overlaps) return false;
   }
 
   resetPowerupModifiers(player);
 
-  // Consume the stored capsule.
-
   player.powerup = null;
 
   emitEvent(world, "powerupActivated", {
-
     playerId: player.id,
     powerup: type,
     x: player.x,
     y: player.y
-
   });
 
-  // Single-use shockwave.
+  // Single-use radial blast.
 
   if (type === "blast") {
-
     applyRadialBlast(
       world,
       player,
-      definition.radius,
-      definition.strength
+      definition.radius ?? 100,
+      definition.strength ?? 380
     );
 
     return true;
   }
 
-  // Timed abilities.
+  // Temporary abilities.
 
   player.activePowerup = type;
 
   player.powerupTime =
     definition.duration ??
-    C.defaultDuration;
+    P.defaultDuration ??
+    6;
 
   switch (type) {
 
     case "multishot":
-
-      // Projectile count and spread
-      // are handled by physics.js.
-
+      // Projectile count and spread are
+      // handled directly by physics.js.
       break;
 
     case "heavyweight":
-
       player.mass =
         player.baseMass *
-        definition.massMultiplier;
+        (definition.massMultiplier ?? 2);
 
       break;
 
     case "ricochet":
-
       player.projectileBounces =
-        definition.maxBounces;
+        definition.maxBounces ?? 6;
 
       break;
 
     case "shield":
-
       player.shieldHits =
-        definition.absorbedHits;
+        definition.absorbedHits ?? 1;
 
       break;
 
     case "turbo":
+      player.accelerationMultiplier =
+        definition.accelerationMultiplier ??
+        1.4;
+
+      player.speedMultiplier =
+        definition.speedMultiplier ??
+        1.25;
 
       player.cooldownMultiplier =
-        definition.cooldownMultiplier;
-
-      // Scale existing cooldowns so
-      // activation has an immediate effect.
-
-      player.impulseCooldown *=
-        definition.cooldownMultiplier;
+        definition.cooldownMultiplier ??
+        1;
 
       player.fireCooldown *=
-        definition.cooldownMultiplier;
+        player.cooldownMultiplier;
 
       break;
 
     case "giant":
-
       player.radius =
         player.baseRadius *
-        definition.radiusMultiplier;
+        (definition.radiusMultiplier ?? 1.6);
 
       player.mass =
         player.baseMass *
-        definition.massMultiplier;
+        (definition.massMultiplier ?? 1.5);
 
       break;
+
+    default:
+      clearActivePowerup(
+        world,
+        player,
+        "unsupported"
+      );
+
+      player.powerup = type;
+
+      return false;
   }
 
   return true;
 }
 
-// --------------------------------------------------
-// Temporary ability updates
-// --------------------------------------------------
+// ==========================================
+// ACTIVE POWER-UP TIMERS
+// ==========================================
 
 export function updatePlayerPowerup(
   world,
   player,
   dt
 ) {
+  if (!player) return;
 
   if (!player.alive) {
-
     if (
       player.powerup ||
       player.activePowerup
     ) {
-
       clearPlayerPowerups(
         world,
         player,
@@ -341,11 +351,15 @@ export function updatePlayerPowerup(
     return;
   }
 
+  player.powerupTime = Math.max(
+    0,
+    player.powerupTime - dt
+  );
+
   if (
     player.activePowerup === "shield" &&
     player.shieldHits <= 0
   ) {
-
     clearActivePowerup(
       world,
       player,
@@ -355,13 +369,7 @@ export function updatePlayerPowerup(
     return;
   }
 
-  player.powerupTime = Math.max(
-    0,
-    player.powerupTime - dt
-  );
-
   if (player.powerupTime <= 0) {
-
     clearActivePowerup(
       world,
       player,
@@ -370,143 +378,134 @@ export function updatePlayerPowerup(
   }
 }
 
-// --------------------------------------------------
-// Power-up status for the interface
-// --------------------------------------------------
+// ==========================================
+// INTERFACE STATUS
+// ==========================================
 
 export function getPowerupStatus(player) {
+  const empty = {
+    state: "empty",
+    type: null,
+    name: "POWER-UP",
+    symbol: null,
+    color: null,
+    remaining: 0,
+    progress: 0,
+    canActivate: false
+  };
 
-  if (!player || !player.alive) {
-
-    return {
-
-      state: "empty",
-      type: null,
-      name: "EMPTY",
-      symbol: "--",
-      color: null,
-      remaining: 0,
-      progress: 0,
-      canActivate: false
-
-    };
+  if (!player?.alive) {
+    return empty;
   }
 
   if (player.activePowerup) {
-
     const definition =
       getPowerupDefinition(
         player.activePowerup
       );
 
-    if (definition) {
+    if (!definition) return empty;
 
-      const duration =
-        definition.duration ??
-        C.defaultDuration;
+    const duration =
+      definition.duration ??
+      P.defaultDuration ??
+      6;
 
-      return {
+    return {
+      state: "active",
 
-        state: "active",
-        type: player.activePowerup,
+      type: player.activePowerup,
 
-        name: definition.name,
-        symbol: definition.symbol,
-        color: definition.color,
+      name: definition.name,
+      symbol: definition.symbol,
+      color: definition.color,
 
-        remaining: player.powerupTime,
+      remaining: Math.max(
+        0,
+        player.powerupTime
+      ),
 
-        progress: Math.max(
-          0,
-          Math.min(
-            1,
-            player.powerupTime / duration
-          )
-        ),
+      progress: clamp(
+        player.powerupTime /
+        Math.max(0.01, duration),
+        0,
+        1
+      ),
 
-        canActivate: false
-
-      };
-    }
+      canActivate: false
+    };
   }
 
   if (player.powerup) {
-
     const definition =
       getPowerupDefinition(
         player.powerup
       );
 
-    if (definition) {
+    if (!definition) return empty;
 
-      return {
+    return {
+      state: "ready",
 
-        state: "ready",
-        type: player.powerup,
+      type: player.powerup,
 
-        name: definition.name,
-        symbol: definition.symbol,
-        color: definition.color,
+      name: definition.name,
+      symbol: definition.symbol,
+      color: definition.color,
 
-        remaining: 0,
-        progress: 1,
+      remaining: 0,
+      progress: 1,
 
-        canActivate:
-          canActivatePowerup(player)
-
-      };
-    }
+      canActivate:
+        canActivatePowerup(player)
+    };
   }
 
-  return {
-
-    state: "empty",
-    type: null,
-    name: "EMPTY",
-    symbol: "--",
-    color: null,
-    remaining: 0,
-    progress: 0,
-    canActivate: false
-
-  };
+  return empty;
 }
 
-// --------------------------------------------------
-// Match-level drop management
-// --------------------------------------------------
+// ==========================================
+// POWER-UP MANAGER
+// ==========================================
 
 export class PowerupManager {
 
   constructor(options = {}) {
-
     this.enabled =
-      options.enabled ?? C.enabled;
+      options.enabled ??
+      P.enabled ??
+      true;
 
     this.totalRounds =
       options.totalRounds ??
       CONFIG.match.rounds;
 
     this.dropsPerMatch =
-      Math.max(
-        0,
-        Math.floor(
-          options.dropsPerMatch ??
-          C.dropsPerMatch
-        )
-      );
+      options.dropsPerMatch ??
+      P.dropsPerMatch ??
+      1;
 
-    this.resetMatch();
+    this.dropsUsed = 0;
+
+    this.schedule = [];
+    this.pending = null;
+    this.warning = null;
+
+    this.roundNumber = 0;
+    this.roundActive = false;
+
+    this.destroyed = false;
+
+    this.lastDroppedType = null;
   }
 
-  // ------------------------------------------------
-  // Schedule a limited number of match drops
-  // ------------------------------------------------
+  // ========================================
+  // MATCH SCHEDULING
+  // ========================================
 
   resetMatch(
-    totalRounds = this.totalRounds
+    totalRounds = CONFIG.match.rounds
   ) {
-
     this.totalRounds = Math.max(
       1,
       Math.floor(totalRounds)
@@ -514,64 +513,53 @@ export class PowerupManager {
 
     this.dropsUsed = 0;
 
-    this.currentRound = 0;
-    this.roundElapsed = 0;
-
+    this.schedule = [];
     this.pending = null;
     this.warning = null;
 
-    this.lastType = null;
-
+    this.roundNumber = 0;
     this.roundActive = false;
-
-    this.schedule = [];
 
     if (!this.enabled) return;
 
-    const availableRounds = Array.from(
-
-      { length: this.totalRounds },
-
-      (_, index) => index + 1
-
+    const count = clamp(
+      Math.floor(this.dropsPerMatch),
+      0,
+      this.totalRounds
     );
 
-    const count = Math.min(
-      this.dropsPerMatch,
-      availableRounds.length
-    );
+    const availableRounds =
+      Array.from(
+        { length: this.totalRounds },
+        (_, index) => index + 1
+      );
 
     for (let i = 0; i < count; i++) {
-
       const index = Math.floor(
         Math.random() *
         availableRounds.length
       );
 
       const round =
-        availableRounds.splice(
-          index,
-          1
-        )[0];
+        availableRounds.splice(index, 1)[0];
 
-      const dropTime =
+      const minimum =
+        P.minimumDropTime ?? 8;
 
-        C.minimumDropTime +
-
-        Math.random() *
-
-        Math.max(
-          0,
-          C.maximumDropTime -
-          C.minimumDropTime
-        );
+      const maximum = Math.max(
+        minimum,
+        P.maximumDropTime ?? 18
+      );
 
       this.schedule.push({
-
         round,
-        dropTime,
-        completed: false
 
+        dropTime: randomBetween(
+          minimum,
+          maximum
+        ),
+
+        completed: false
       });
     }
 
@@ -580,24 +568,27 @@ export class PowerupManager {
     );
   }
 
-  // ------------------------------------------------
-  // Start a round
-  // ------------------------------------------------
+  // ========================================
+  // ROUND INITIALIZATION
+  // ========================================
 
   startRound(world, roundNumber) {
+    if (
+      this.destroyed ||
+      !world
+    ) {
+      return;
+    }
 
-    this.currentRound = roundNumber;
-    this.roundElapsed = 0;
+    this.roundNumber = roundNumber;
+    this.roundActive = true;
 
     this.pending = null;
     this.warning = null;
 
-    this.roundActive = true;
-
     world.capsule = null;
 
     for (const player of world.players) {
-
       clearPlayerPowerups(
         world,
         player,
@@ -607,162 +598,311 @@ export class PowerupManager {
 
     if (
       !this.enabled ||
-      this.dropsUsed >=
-        this.dropsPerMatch
+      this.dropsUsed >= this.dropsPerMatch
     ) {
       return;
     }
 
-    const scheduled = this.schedule.find(
+    // An undelivered drop carries forward
+    // when a previous round ends too early.
 
-      item =>
-
-        !item.completed &&
-        item.round <= roundNumber
-
+    const item = this.schedule.find(
+      entry =>
+        !entry.completed &&
+        entry.round <= roundNumber
     );
 
-    if (!scheduled) return;
+    if (!item) return;
 
-    this.pending = {
+    const deferred =
+      item.round < roundNumber;
 
-      scheduleItem: scheduled,
+    const finalRound =
+      roundNumber === this.totalRounds;
 
-      dropTime: scheduled.dropTime,
+    let dropTime = item.dropTime;
 
-      type: randomPowerup(
+    const warningDuration =
+      P.warningDuration ?? 3;
 
-        this.lastType
-          ? [this.lastType]
-          : []
-
-      ),
-
-      position: null
-
-    };
-  }
-
-  // ------------------------------------------------
-  // Find a valid landing position
-  // ------------------------------------------------
-
-  chooseLandingPosition(world) {
-
-    const radius =
-      C.capsuleWidth / 2;
-
-    const candidates =
-      world.arena.powerupPoints.filter(
-
-        point => isSafePosition(
-
-          world.arena,
-          point.x,
-          point.y,
-          radius
-
-        )
+    if (deferred || finalRound) {
+      dropTime = Math.min(
+        dropTime,
+        warningDuration + 4
       );
-
-    if (!candidates.length) {
-      return null;
     }
 
-    // Prefer unoccupied landing locations.
+    const excluded =
+      this.lastDroppedType &&
+      POWERUP_TYPES.length > 1
+        ? [this.lastDroppedType]
+        : [];
 
-    const unoccupied = candidates.filter(
+    const type =
+      randomPowerup(excluded);
 
-      point => world.players.every(
+    if (!type) return;
 
-        player =>
+    this.pending = {
+      scheduleItem: item,
 
-          !player.alive ||
+      type,
 
-          Math.hypot(
+      dropTime: Math.max(
+        warningDuration + 0.5,
+        dropTime
+      ),
 
-            player.x - point.x,
-            player.y - point.y
-
-          ) > player.radius + radius + 15
-
-      )
-    );
-
-    const pool = unoccupied.length
-      ? unoccupied
-      : candidates;
-
-    const point = pool[
-
-      Math.floor(
-        Math.random() * pool.length
-      )
-
-    ];
-
-    return {
-
-      x: point.x,
-      y: point.y
-
+      position: null,
+      warningStarted: false
     };
   }
 
-  // ------------------------------------------------
-  // Incoming drop warning
-  // ------------------------------------------------
+  // ========================================
+  // LANDING POSITION VALIDATION
+  // ========================================
+
+  isValidLandingPosition(
+    world,
+    position
+  ) {
+    if (!position) return false;
+
+    const radius =
+      P.capsuleWidth / 2;
+
+    if (
+      !isSafePosition(
+        world.arena,
+        position.x,
+        position.y,
+        radius + 4
+      )
+    ) {
+      return false;
+    }
+
+    if (world.arena.tiles?.length) {
+      for (const tile of world.arena.tiles) {
+        if (
+          !tile.warning &&
+          !tile.collapsed
+        ) {
+          continue;
+        }
+
+        const overlaps =
+          position.x + radius >= tile.x &&
+          position.x - radius <=
+            tile.x + tile.width &&
+          position.y + radius >= tile.y &&
+          position.y - radius <=
+            tile.y + tile.height;
+
+        if (overlaps) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  // ========================================
+  // FAIR DROP POSITION SELECTION
+  // ========================================
+
+  chooseLandingPosition(world) {
+    const arena = world.arena;
+
+    const candidates = [
+      ...(arena.powerupPoints ?? [])
+    ];
+
+    const center =
+      arena.safeZoneCenter ?? {
+        x: CONFIG.world.centerX,
+        y: CONFIG.world.centerY
+      };
+
+    const scale = arena.scale ?? 1;
+
+    // Additional candidate positions
+    // support irregular and shrinking arenas.
+
+    for (const radius of [0, 45, 90, 135]) {
+      const count = radius === 0 ? 1 : 8;
+
+      for (let i = 0; i < count; i++) {
+        const angle =
+          i / count * Math.PI * 2;
+
+        candidates.push({
+          x:
+            center.x +
+            Math.cos(angle) *
+            radius *
+            scale,
+
+          y:
+            center.y +
+            Math.sin(angle) *
+            radius *
+            scale
+        });
+      }
+    }
+
+    const survivors =
+      world.players.filter(
+        player => player.alive
+      );
+
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const position of candidates) {
+      if (
+        !this.isValidLandingPosition(
+          world,
+          position
+        )
+      ) {
+        continue;
+      }
+
+      const distances =
+        survivors.map(
+          player =>
+            distance(player, position)
+        );
+
+      if (!distances.length) continue;
+
+      const nearest =
+        Math.min(...distances);
+
+      const farthest =
+        Math.max(...distances);
+
+      const average =
+        distances.reduce(
+          (sum, value) => sum + value,
+          0
+        ) / distances.length;
+
+      // Prefer contested positions rather
+      // than dropping directly on a player.
+
+      let score =
+        -average * 0.25 -
+        (farthest - nearest) * 0.65;
+
+      if (nearest < 45) {
+        score -= (45 - nearest) * 4;
+      }
+
+      if (nearest > 75) {
+        score += 15;
+      }
+
+      score += randomBetween(-12, 12);
+
+      if (score > bestScore) {
+        bestScore = score;
+
+        best = {
+          x: position.x,
+          y: position.y
+        };
+      }
+    }
+
+    return best;
+  }
+
+  // ========================================
+  // INCOMING DROP WARNING
+  // ========================================
 
   beginWarning(world) {
-
-    if (!this.pending) return false;
+    if (!this.pending) {
+      return false;
+    }
 
     const position =
       this.chooseLandingPosition(world);
 
-    if (!position) return false;
+    if (!position) {
+      this.pending.dropTime =
+        world.time +
+        (P.warningDuration ?? 3) +
+        1;
+
+      return false;
+    }
 
     this.pending.position = position;
+    this.pending.warningStarted = true;
+
+    this.pending.dropTime = Math.max(
+      this.pending.dropTime,
+      world.time +
+      (P.warningDuration ?? 3)
+    );
 
     this.warning = {
-
       position: { ...position },
+
+      type: this.pending.type,
 
       remaining: Math.max(
         0,
-        this.pending.dropTime -
-        this.roundElapsed
-      ),
-
-      type: this.pending.type
-
+        this.pending.dropTime - world.time
+      )
     };
 
     emitEvent(world, "powerupIncoming", {
+      powerup: this.pending.type,
 
       x: position.x,
       y: position.y,
 
-      remaining:
-        this.warning.remaining
-
+      remaining: this.warning.remaining
     });
 
     return true;
   }
 
-  // ------------------------------------------------
-  // Release the physical capsule
-  // ------------------------------------------------
+  // ========================================
+  // WARNING RELOCATION
+  // ========================================
+
+  relocateWarning(world) {
+    if (!this.pending) return;
+
+    this.warning = null;
+
+    this.pending.position = null;
+    this.pending.warningStarted = false;
+
+    this.pending.dropTime =
+      world.time +
+      (P.warningDuration ?? 3) +
+      0.25;
+
+    this.beginWarning(world);
+  }
+
+  // ========================================
+  // CAPSULE RELEASE
+  // ========================================
 
   releaseCapsule(world) {
-
     if (
       !this.pending ||
-      !this.pending.type ||
-      world.capsule ||
-      this.dropsUsed >=
-        this.dropsPerMatch
+      world.capsule?.alive ||
+      this.dropsUsed >= this.dropsPerMatch
     ) {
       return false;
     }
@@ -770,87 +910,60 @@ export class PowerupManager {
     const position =
       this.pending.position;
 
-    // Recheck the marked location because
-    // sudden death can change arena geometry.
-
     if (
-
-      !position ||
-
-      !isSafePosition(
-
-        world.arena,
-        position.x,
-        position.y,
-        C.capsuleWidth / 2
-
+      !this.isValidLandingPosition(
+        world,
+        position
       )
-
     ) {
-
-      // Relocate only after giving players
-      // another complete warning period.
-
-      this.warning = null;
-
-      this.pending.position = null;
-
-      this.pending.dropTime =
-        this.roundElapsed +
-        C.warningDuration;
+      this.relocateWarning(world);
 
       return false;
     }
 
+    const type = this.pending.type;
+
     world.capsule = createCapsule(
-
-      this.pending.type,
+      type,
       position
-
     );
-
-    this.lastType =
-      this.pending.type;
 
     this.pending.scheduleItem.completed =
       true;
 
     this.dropsUsed++;
 
-    emitEvent(world, "powerupDropped", {
-
-      powerup: this.pending.type,
-
-      x: position.x,
-      y: position.y
-
-    });
+    this.lastDroppedType = type;
 
     this.pending = null;
     this.warning = null;
 
+    emitEvent(world, "powerupDropped", {
+      powerup: type,
+
+      x: position.x,
+      y: position.y
+    });
+
     return true;
   }
 
-  // ------------------------------------------------
-  // Fixed-timestep update
-  // ------------------------------------------------
+  // ========================================
+  // CONTINUOUS UPDATE
+  // ========================================
 
   update(world, dt) {
-
     if (
-      !world ||
+      this.destroyed ||
       !this.roundActive ||
+      !world ||
       !Number.isFinite(dt) ||
       dt <= 0
     ) {
       return;
     }
 
-    this.roundElapsed += dt;
-
     for (const player of world.players) {
-
       updatePlayerPowerup(
         world,
         player,
@@ -874,91 +987,71 @@ export class PowerupManager {
       return;
     }
 
-    const warningTime =
+    if (world.arena.fullyCollapsed) {
+      this.warning = null;
 
-      this.pending.dropTime -
-      C.warningDuration;
-
-    if (
-
-      !this.warning &&
-
-      this.roundElapsed >= warningTime
-
-    ) {
-
-      // Guarantee a complete warning,
-      // even after a scheduling delay.
-
-      this.pending.dropTime = Math.max(
-
-        this.pending.dropTime,
-
-        this.roundElapsed +
-          C.warningDuration
-
-      );
-
-      if (!this.beginWarning(world)) {
-
-        this.pending.dropTime =
-          this.roundElapsed +
-          C.warningDuration + 1;
-
-        return;
-      }
+      return;
     }
 
-    if (this.warning) {
+    const warningDuration =
+      P.warningDuration ?? 3;
 
-      this.warning.remaining = Math.max(
-
-        0,
-
-        this.pending.dropTime -
-        this.roundElapsed
-
-      );
-    }
+    const remaining =
+      this.pending.dropTime - world.time;
 
     if (
-
-      this.warning &&
-
-      this.roundElapsed >=
-        this.pending.dropTime
-
+      !this.pending.warningStarted &&
+      remaining <= warningDuration
     ) {
+      this.beginWarning(world);
+    }
 
+    if (!this.warning) return;
+
+    if (
+      !this.isValidLandingPosition(
+        world,
+        this.warning.position
+      )
+    ) {
+      this.relocateWarning(world);
+
+      return;
+    }
+
+    this.warning.remaining = Math.max(
+      0,
+      this.pending.dropTime - world.time
+    );
+
+    if (
+      world.time >= this.pending.dropTime
+    ) {
       this.releaseCapsule(world);
     }
   }
 
-  // ------------------------------------------------
-  // Renderer interface
-  // ------------------------------------------------
+  // ========================================
+  // WARNING STATE
+  // ========================================
 
   getWarning() {
-
     if (!this.warning) return null;
 
     return {
-
       ...this.warning,
 
       position: {
         ...this.warning.position
       }
-
     };
   }
 
-  // ------------------------------------------------
-  // Round cleanup
-  // ------------------------------------------------
+  // ========================================
+  // ROUND CLEANUP
+  // ========================================
 
   endRound(world) {
-
     this.roundActive = false;
 
     this.pending = null;
@@ -969,68 +1062,81 @@ export class PowerupManager {
     world.capsule = null;
 
     for (const player of world.players) {
-
       clearPlayerPowerups(
-
         world,
         player,
         "roundEnded"
-
       );
     }
   }
 
-  // ------------------------------------------------
-  // Match diagnostics
-  // ------------------------------------------------
+  // ========================================
+  // DIAGNOSTICS
+  // ========================================
 
   getState() {
-
     return {
-
       enabled: this.enabled,
 
-      currentRound: this.currentRound,
+      totalRounds: this.totalRounds,
 
-      roundElapsed: this.roundElapsed,
-
+      dropsPerMatch: this.dropsPerMatch,
       dropsUsed: this.dropsUsed,
 
       dropsRemaining: Math.max(
-
         0,
-
-        this.dropsPerMatch -
-        this.dropsUsed
-
+        this.dropsPerMatch - this.dropsUsed
       ),
 
-      warning: this.getWarning(),
+      roundNumber: this.roundNumber,
+      roundActive: this.roundActive,
 
       schedule: this.schedule.map(
         item => ({ ...item })
-      )
+      ),
 
+      pending: this.pending
+        ? {
+            type: this.pending.type,
+
+            dropTime:
+              this.pending.dropTime,
+
+            position:
+              this.pending.position
+                ? { ...this.pending.position }
+                : null,
+
+            warningStarted:
+              this.pending.warningStarted
+          }
+        : null,
+
+      warning: this.getWarning()
     };
   }
 
+  // ========================================
+  // CLEANUP
+  // ========================================
+
   destroy() {
+    this.destroyed = true;
 
     this.roundActive = false;
 
+    this.schedule = [];
     this.pending = null;
     this.warning = null;
-    this.schedule = [];
   }
 }
 
-// --------------------------------------------------
-// Factory
-// --------------------------------------------------
+// ==========================================
+// FACTORY
+// ==========================================
 
 export function createPowerupManager(
   options = {}
 ) {
-
   return new PowerupManager(options);
 }
