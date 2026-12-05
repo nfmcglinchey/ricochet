@@ -8,17 +8,19 @@
           content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
     <meta name="theme-color" content="#080b19">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
     <meta name="description"
           content="Ricochet — Competitive physics-based arena combat.">
 
-    <title>RICOCHET | Physical World</title>
+    <title>RICOCHET | Industrial</title>
 
     <link rel="stylesheet" href="./style.css">
 
-    <link rel="icon" href="../icon.svg" type="image/svg+xml">
+    <link rel="icon" type="image/svg+xml"
+          href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%23080b19'/%3E%3Cpath d='M16 12h20c10 0 15 6 15 15 0 7-4 12-10 14l12 11H39L25 39v13H16zm9 9v10h11c4 0 6-2 6-5s-2-5-6-5z' fill='%2338b8f6'/%3E%3C/svg%3E">
 
     <script type="importmap">
     {
@@ -33,17 +35,13 @@
 
     <main id="app">
 
-        <!-- =====================================
-             THREE.JS GAME VIEWPORT
-             ===================================== -->
+        <!-- GAME VIEWPORT -->
 
         <div id="game-viewport"
              aria-label="Ricochet 3D arena">
         </div>
 
-        <!-- =====================================
-             GAME HUD
-             ===================================== -->
+        <!-- GAME HUD -->
 
         <header id="game-hud">
 
@@ -167,9 +165,7 @@
 
         </header>
 
-        <!-- =====================================
-             ARENA ALERTS
-             ===================================== -->
+        <!-- ARENA ALERTS -->
 
         <div id="contraction-warning"
              role="status"
@@ -180,9 +176,7 @@
              aria-live="polite">
         </div>
 
-        <!-- =====================================
-             GAME CONTROLS
-             ===================================== -->
+        <!-- GAME CONTROLS -->
 
         <div id="game-controls" hidden>
 
@@ -310,9 +304,7 @@
 
         </div>
 
-        <!-- =====================================
-             PERFORMANCE DISPLAY
-             ===================================== -->
+        <!-- PERFORMANCE DISPLAY -->
 
         <div class="performance-display">
 
@@ -325,13 +317,11 @@
 
             <span>&middot;</span>
 
-            <span id="version-label">0.0.4-dev</span>
+            <span id="version-label">0.0.4-industrial</span>
 
         </div>
 
-        <!-- =====================================
-             DEVELOPER DIAGNOSTICS
-             ===================================== -->
+        <!-- DEVELOPER DIAGNOSTICS -->
 
         <aside id="debug-panel" hidden>
 
@@ -379,6 +369,8 @@
                 <span id="debug-audio">Locked</span>
             </div>
 
+            <!-- CAMERA DIAGNOSTICS -->
+
             <div class="debug-section">
 
                 <h3 class="debug-section-title">
@@ -397,17 +389,17 @@
                     </label>
 
                     <span id="camera-angle-value">
-                        65°
+                        15°
                     </span>
 
                 </div>
 
                 <input id="camera-angle-slider"
                        type="range"
-                       min="30"
-                       max="90"
+                       min="15"
+                       max="85"
                        step="1"
-                       value="65"
+                       value="15"
                        aria-label="Camera elevation">
 
                 <div class="debug-row">
@@ -432,6 +424,8 @@
                 </button>
 
             </div>
+
+            <!-- SIMULATION DIAGNOSTICS -->
 
             <div class="debug-section">
 
@@ -482,9 +476,7 @@
 
         </aside>
 
-        <!-- =====================================
-             START SCREEN
-             ===================================== -->
+        <!-- START SCREEN -->
 
         <section id="start-overlay"
                  class="overlay">
@@ -544,7 +536,7 @@
 
                 <p class="start-footer">
 
-                    PHYSICAL WORLD<br>
+                    INDUSTRIAL<br>
 
                     Version 0.0.4 Development Build<br>
 
@@ -556,9 +548,7 @@
 
         </section>
 
-        <!-- =====================================
-             COUNTDOWN
-             ===================================== -->
+        <!-- COUNTDOWN -->
 
         <section id="countdown-overlay"
                  class="overlay"
@@ -576,9 +566,7 @@
 
         </section>
 
-        <!-- =====================================
-             PAUSE MENU
-             ===================================== -->
+        <!-- PAUSE MENU -->
 
         <section id="pause-overlay"
                  class="overlay"
@@ -694,9 +682,7 @@
 
         </section>
 
-        <!-- =====================================
-             ROUND RESULTS
-             ===================================== -->
+        <!-- ROUND RESULTS -->
 
         <section id="round-overlay"
                  class="overlay"
@@ -728,9 +714,7 @@
 
         </section>
 
-        <!-- =====================================
-             MATCH RESULTS
-             ===================================== -->
+        <!-- MATCH RESULTS -->
 
         <section id="match-overlay"
                  class="overlay"
@@ -774,9 +758,7 @@
 
         </section>
 
-        <!-- =====================================
-             ERROR OVERLAY
-             ===================================== -->
+        <!-- ERROR OVERLAY -->
 
         <section id="error-overlay"
                  class="overlay"
@@ -812,9 +794,7 @@
 
         </section>
 
-        <!-- =====================================
-             INTERNAL HUD VALUES
-             ===================================== -->
+        <!-- INTERNAL HUD VALUES -->
 
         <span id="player-score" hidden>0</span>
 
@@ -839,9 +819,7 @@
 
     </main>
 
-    <!-- =========================================
-         EARLY ERROR CAPTURE
-         ========================================= -->
+    <!-- EARLY ERROR CAPTURE -->
 
     <script>
 
@@ -896,9 +874,7 @@
 
     </script>
 
-    <!-- =========================================
-         APPLICATION ENTRY POINT
-         ========================================= -->
+    <!-- APPLICATION ENTRY POINT -->
 
     <script type="module">
 
