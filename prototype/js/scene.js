@@ -4,22 +4,40 @@
  * Version 0.0.4 - Industrial
  *
  * Three.js rendering infrastructure.
+ * Industrial material integration.
+ * Atmospheric environment lighting.
  * Cinematic perspective camera.
  * Responsive viewport.
  * Adaptive rendering quality.
  */
 
 import * as THREE from "../vendor/three.module.js";
+
 import { CONFIG } from "./config.js";
 
+import {
+    createIndustrialMaterials
+} from "./materials.js";
+
+import {
+    createIndustrialEnvironment
+} from "./environment.js";
+
 export { THREE };
+
+// =============================================
+// SCENE MANAGER
+// =============================================
 
 export class SceneManager {
 
     constructor(container) {
 
         if (!container) {
-            throw new Error("Rendering container not found.");
+
+            throw new Error(
+                "Rendering container not found."
+            );
         }
 
         this.container = container;
@@ -37,20 +55,29 @@ export class SceneManager {
         this.disposed = false;
         this.contextLost = false;
 
+        this.materials = null;
+        this.industrialEnvironment = null;
+
         this.qualityLevels = [
+
             {
                 pixelRatio: 1,
                 shadows: false,
                 name: "LOW"
             },
+
             {
                 pixelRatio: 1.25,
                 shadows: true,
                 name: "MEDIUM"
             },
+
             {
-                pixelRatio: CONFIG.rendering.maximumPixelRatio,
+                pixelRatio:
+                    CONFIG.rendering.maximumPixelRatio,
+
                 shadows: true,
+
                 name: "HIGH"
             }
         ];
@@ -58,12 +85,19 @@ export class SceneManager {
         this.qualityIndex = 2;
 
         this.createScene();
+
         this.createRenderer();
+
         this.createCamera();
+
+        this.createMaterials();
+
         this.createLighting();
 
         this.applyQuality();
+
         this.bindEvents();
+
         this.resize();
     }
 
@@ -75,36 +109,56 @@ export class SceneManager {
 
         this.scene = new THREE.Scene();
 
-        this.scene.background = new THREE.Color(
-            CONFIG.rendering.backgroundColor
-        );
+        this.scene.background =
+            new THREE.Color(
+                CONFIG.rendering.backgroundColor
+            );
 
-        this.scene.fog = new THREE.Fog(
-            CONFIG.rendering.fogColor,
-            CONFIG.rendering.fogNear,
-            CONFIG.rendering.fogFar
-        );
+        this.scene.fog =
+            new THREE.Fog(
+
+                CONFIG.rendering.fogColor,
+
+                CONFIG.rendering.fogNear,
+
+                CONFIG.rendering.fogFar
+            );
 
         this.environment = new THREE.Group();
-        this.environment.name = "Environment";
+
+        this.environment.name =
+            "Environment";
 
         this.arena = new THREE.Group();
-        this.arena.name = "Arena";
+
+        this.arena.name =
+            "Arena";
 
         this.players = new THREE.Group();
-        this.players.name = "Players";
+
+        this.players.name =
+            "Players";
 
         this.projectiles = new THREE.Group();
-        this.projectiles.name = "Projectiles";
+
+        this.projectiles.name =
+            "Projectiles";
 
         this.effects = new THREE.Group();
-        this.effects.name = "Effects";
+
+        this.effects.name =
+            "Effects";
 
         this.scene.add(
+
             this.environment,
+
             this.arena,
+
             this.players,
+
             this.projectiles,
+
             this.effects
         );
     }
@@ -115,13 +169,21 @@ export class SceneManager {
 
     createRenderer() {
 
-        this.renderer = new THREE.WebGLRenderer({
-            antialias: CONFIG.rendering.antialias,
-            alpha: false,
-            powerPreference: "high-performance",
-            stencil: false,
-            depth: true
-        });
+        this.renderer =
+            new THREE.WebGLRenderer({
+
+                antialias:
+                    CONFIG.rendering.antialias,
+
+                alpha: false,
+
+                powerPreference:
+                    "high-performance",
+
+                stencil: false,
+
+                depth: true
+            });
 
         this.renderer.outputColorSpace =
             THREE.SRGBColorSpace;
@@ -138,23 +200,84 @@ export class SceneManager {
         this.renderer.shadowMap.type =
             THREE.PCFSoftShadowMap;
 
-        this.renderer.shadowMap.autoUpdate = true;
+        this.renderer.shadowMap.autoUpdate =
+            true;
 
         this.renderer.setClearColor(
+
             CONFIG.rendering.backgroundColor,
+
             1
         );
 
-        const canvas = this.renderer.domElement;
+        const canvas =
+            this.renderer.domElement;
 
-        canvas.id = "ricochet-3d-canvas";
+        canvas.id =
+            "ricochet-3d-canvas";
 
-        canvas.style.display = "block";
-        canvas.style.width = "100%";
-        canvas.style.height = "100%";
-        canvas.style.touchAction = "none";
+        canvas.style.display =
+            "block";
+
+        canvas.style.width =
+            "100%";
+
+        canvas.style.height =
+            "100%";
+
+        canvas.style.touchAction =
+            "none";
 
         this.container.appendChild(canvas);
+    }
+
+    // =========================================
+    // INDUSTRIAL MATERIAL ENGINE
+    // =========================================
+
+    createMaterials() {
+
+        this.materials =
+            createIndustrialMaterials(
+
+                this.renderer,
+
+                {
+                    textureSize: 512,
+
+                    seed: 728491
+                }
+            );
+
+        // Materials are generated on demand.
+        // Avoid generating unused textures
+        // during initial application startup.
+    }
+
+    getMaterial(name, options = {}) {
+
+        return this.materials.get(
+            name,
+            options
+        );
+    }
+
+    getLightMaterial(
+        color = 0xffb45c,
+        intensity = 2
+    ) {
+
+        return this.materials.getLightMaterial(
+
+            color,
+
+            intensity
+        );
+    }
+
+    getMaterialStats() {
+
+        return this.materials?.getStats() ?? null;
     }
 
     // =========================================
@@ -163,11 +286,15 @@ export class SceneManager {
 
     createCamera() {
 
-        this.cameraTarget = new THREE.Vector3(
-            0,
-            CONFIG.world.platformElevation,
-            0
-        );
+        this.cameraTarget =
+            new THREE.Vector3(
+
+                0,
+
+                CONFIG.world.platformElevation,
+
+                0
+            );
 
         this.cameraElevation =
             CONFIG.camera.combatElevation;
@@ -186,7 +313,9 @@ export class SceneManager {
         );
 
         this.setCameraElevation(
+
             this.cameraElevation,
+
             this.cameraDistance
         );
     }
@@ -194,7 +323,9 @@ export class SceneManager {
     buildCamera(type) {
 
         const aspect = Math.max(
+
             0.01,
+
             this.width / this.height
         );
 
@@ -208,28 +339,40 @@ export class SceneManager {
 
             const camera =
                 new THREE.OrthographicCamera(
+
                     -viewWidth / 2,
+
                     viewWidth / 2,
+
                     viewHeight / 2,
+
                     -viewHeight / 2,
+
                     CONFIG.camera.near,
+
                     CONFIG.camera.far
                 );
 
-            camera.name = "Orthographic Camera";
+            camera.name =
+                "Orthographic Camera";
 
             return camera;
         }
 
         const camera =
             new THREE.PerspectiveCamera(
+
                 this.cameraFieldOfView,
+
                 aspect,
+
                 CONFIG.camera.near,
+
                 CONFIG.camera.far
             );
 
-        camera.name = "Cinematic Perspective Camera";
+        camera.name =
+            "Cinematic Perspective Camera";
 
         return camera;
     }
@@ -241,33 +384,55 @@ export class SceneManager {
     setCameraProjection(type) {
 
         const nextType =
+
             type === "orthographic"
+
                 ? "orthographic"
+
                 : "perspective";
 
         if (
+
             nextType === "perspective" &&
+
             this.camera.isPerspectiveCamera
+
         ) {
+
             return this.camera;
         }
 
         if (
+
             nextType === "orthographic" &&
+
             this.camera.isOrthographicCamera
+
         ) {
+
             return this.camera;
         }
 
-        const previous = this.camera;
+        const previous =
+            this.camera;
 
-        const next = this.buildCamera(nextType);
+        const next =
+            this.buildCamera(nextType);
 
-        next.position.copy(previous.position);
-        next.quaternion.copy(previous.quaternion);
-        next.up.copy(previous.up);
+        next.position.copy(
+            previous.position
+        );
 
-        next.layers.mask = previous.layers.mask;
+        next.quaternion.copy(
+            previous.quaternion
+        );
+
+        next.up.copy(
+            previous.up
+        );
+
+        next.layers.mask =
+            previous.layers.mask;
 
         next.updateMatrixWorld(true);
 
@@ -281,7 +446,9 @@ export class SceneManager {
     getCameraProjection() {
 
         return this.camera.isPerspectiveCamera
+
             ? "perspective"
+
             : "orthographic";
     }
 
@@ -290,11 +457,17 @@ export class SceneManager {
     // =========================================
 
     setCameraElevation(
+
         degrees,
+
         distance = this.cameraDistance
+
     ) {
 
-        if (!Number.isFinite(degrees)) return;
+        if (!Number.isFinite(degrees)) {
+
+            return;
+        }
 
         const minimum =
             CONFIG.camera.minimumElevation ?? 15;
@@ -304,17 +477,25 @@ export class SceneManager {
 
         this.cameraElevation =
             THREE.MathUtils.clamp(
+
                 degrees,
+
                 minimum,
+
                 maximum
             );
 
         this.cameraDistance =
             THREE.MathUtils.clamp(
+
                 Number.isFinite(distance)
+
                     ? distance
+
                     : CONFIG.camera.combatDistance,
+
                 CONFIG.camera.minimumDistance ?? 20,
+
                 CONFIG.camera.maximumDistance ?? 180
             );
 
@@ -324,18 +505,25 @@ export class SceneManager {
             );
 
         this.camera.position.set(
+
             this.cameraTarget.x,
 
             this.cameraTarget.y +
+
                 Math.sin(angle) *
                 this.cameraDistance,
 
             this.cameraTarget.z +
+
                 Math.cos(angle) *
                 this.cameraDistance
         );
 
-        this.camera.up.set(0, 1, 0);
+        this.camera.up.set(
+            0,
+            1,
+            0
+        );
 
         this.camera.lookAt(
             this.cameraTarget
@@ -350,12 +538,18 @@ export class SceneManager {
 
     setCameraFieldOfView(degrees) {
 
-        if (!Number.isFinite(degrees)) return;
+        if (!Number.isFinite(degrees)) {
+
+            return;
+        }
 
         this.cameraFieldOfView =
             THREE.MathUtils.clamp(
+
                 degrees,
+
                 CONFIG.camera.minimumFieldOfView ?? 20,
+
                 CONFIG.camera.maximumFieldOfView ?? 65
             );
 
@@ -371,9 +565,13 @@ export class SceneManager {
     setCameraViewHeight(height) {
 
         if (
+
             !Number.isFinite(height) ||
+
             height <= 0
+
         ) {
+
             return;
         }
 
@@ -390,13 +588,19 @@ export class SceneManager {
     // =========================================
 
     getArenaFrameDistance(
+
         elevation = this.cameraElevation,
+
         fieldOfView = this.cameraFieldOfView,
+
         padding = CONFIG.camera.framingPadding ?? 1.12
+
     ) {
 
         const aspect = Math.max(
+
             0.01,
+
             this.width / this.height
         );
 
@@ -416,8 +620,11 @@ export class SceneManager {
                 elevation
             );
 
-        const sinAngle = Math.sin(angle);
-        const cosAngle = Math.cos(angle);
+        const sinAngle =
+            Math.sin(angle);
+
+        const cosAngle =
+            Math.cos(angle);
 
         const radiusX =
             CONFIG.turbine.radiusX;
@@ -455,22 +662,37 @@ export class SceneManager {
                 CONFIG.player.radius * 2;
 
             const depthOffset =
+
                 z * cosAngle +
+
                 y * sinAngle;
 
             const verticalOffset =
+
                 y * cosAngle -
+
                 z * sinAngle;
 
             const horizontalDistance =
+
                 Math.abs(x) /
-                Math.max(0.001, tanHorizontal);
+
+                Math.max(
+                    0.001,
+                    tanHorizontal
+                );
 
             const verticalDistance =
+
                 Math.abs(verticalOffset) /
-                Math.max(0.001, tanVertical);
+
+                Math.max(
+                    0.001,
+                    tanVertical
+                );
 
             requiredDistance = Math.max(
+
                 requiredDistance,
 
                 depthOffset +
@@ -482,7 +704,9 @@ export class SceneManager {
         }
 
         return Math.max(
+
             CONFIG.camera.minimumDistance ?? 20,
+
             requiredDistance + 1
         );
     }
@@ -493,16 +717,22 @@ export class SceneManager {
 
     updateProjection() {
 
-        if (!this.camera) return;
+        if (!this.camera) {
+
+            return;
+        }
 
         const aspect = Math.max(
+
             0.01,
+
             this.width / this.height
         );
 
         if (this.camera.isPerspectiveCamera) {
 
-            this.camera.aspect = aspect;
+            this.camera.aspect =
+                aspect;
 
             this.camera.fov =
                 this.cameraFieldOfView;
@@ -513,7 +743,9 @@ export class SceneManager {
                 CONFIG.world.width + 5;
 
             const viewHeight = Math.max(
+
                 this.cameraViewHeight,
+
                 minimumWidth / aspect
             );
 
@@ -537,154 +769,120 @@ export class SceneManager {
     }
 
     // =========================================
-    // LIGHTING
-    //
-    // Existing lighting preserved during the
-    // camera development stage.
+    // INDUSTRIAL LIGHTING
     // =========================================
 
     createLighting() {
 
-        const elevation =
-            CONFIG.world.platformElevation;
+        this.industrialEnvironment =
+            createIndustrialEnvironment(
+
+                this,
+
+                {
+
+                    profile: "turbine",
+
+                    platformElevation:
+                        CONFIG.world.platformElevation,
+
+                    shadowMapSize:
+                        CONFIG.rendering.shadowMapSize,
+
+                    maximumEmergencyLights: 4,
+
+                    flickerEnabled: true
+                }
+            );
+
+        // Preserve the existing public light
+        // references for compatibility.
 
         this.ambientLight =
-            new THREE.AmbientLight(
-                0xc4cfff,
-                CONFIG.lighting.ambientIntensity
-            );
-
-        this.scene.add(
-            this.ambientLight
-        );
+            this.industrialEnvironment.ambientLight;
 
         this.hemisphereLight =
-            new THREE.HemisphereLight(
-                0xaebfff,
-                0x251744,
-                1.1
-            );
-
-        this.scene.add(
-            this.hemisphereLight
-        );
-
-        // Main directional light.
+            this.industrialEnvironment.hemisphereLight;
 
         this.keyLight =
-            new THREE.DirectionalLight(
-                CONFIG.lighting.keyLightColor,
-                CONFIG.lighting.keyLightIntensity
-            );
-
-        this.keyLight.position.set(
-            -20,
-            elevation + 35,
-            15
-        );
-
-        this.keyLight.target.position.set(
-            0,
-            elevation,
-            0
-        );
-
-        this.keyLight.castShadow =
-            CONFIG.rendering.shadowsEnabled;
-
-        const shadow =
-            this.keyLight.shadow;
-
-        shadow.mapSize.set(
-            CONFIG.rendering.shadowMapSize,
-            CONFIG.rendering.shadowMapSize
-        );
-
-        shadow.camera.left = -28;
-        shadow.camera.right = 28;
-
-        shadow.camera.top = 28;
-        shadow.camera.bottom = -28;
-
-        shadow.camera.near = 0.5;
-        shadow.camera.far = 100;
-
-        shadow.bias = -0.0003;
-        shadow.normalBias = 0.025;
-
-        shadow.radius = 3;
-
-        shadow.camera.updateProjectionMatrix();
-
-        this.scene.add(
-            this.keyLight,
-            this.keyLight.target
-        );
-
-        // Directional fill light.
+            this.industrialEnvironment.keyLight;
 
         this.fillLight =
-            new THREE.DirectionalLight(
-                0x526fff,
-                1.4
-            );
-
-        this.fillLight.position.set(
-            18,
-            elevation + 12,
-            -20
-        );
-
-        this.fillLight.target.position.set(
-            0,
-            elevation,
-            0
-        );
-
-        this.scene.add(
-            this.fillLight,
-            this.fillLight.target
-        );
-
-        // Reactor illumination.
+            this.industrialEnvironment.fillLight;
 
         this.reactorLight =
-            new THREE.PointLight(
-                CONFIG.lighting.reactorColor,
-                CONFIG.lighting.reactorIntensity,
-                30,
-                2
-            );
+            this.industrialEnvironment.reactorLight;
 
-        this.reactorLight.position.set(
-            0,
-            elevation + 1.5,
-            0
-        );
-
-        this.scene.add(
-            this.reactorLight
-        );
-
-        // Architectural accent lighting.
+        // Temporary architectural accent.
+        // Replaced by arena-specific fixtures
+        // during Turbine reconstruction.
 
         this.accentLight =
-            new THREE.PointLight(
-                CONFIG.lighting.accentColor,
-                CONFIG.lighting.accentIntensity,
-                35,
-                2
+            this.industrialEnvironment.addEmergencyLight(
+
+                {
+
+                    x: 0,
+
+                    y: CONFIG.world.platformElevation - 2,
+
+                    z: 8
+                },
+
+                {
+
+                    color: 0xff9a48,
+
+                    intensity: 5,
+
+                    distance: 14,
+
+                    flicker: false
+                }
             );
+    }
 
-        this.accentLight.position.set(
-            0,
-            elevation - 2,
-            8
-        );
+    // =========================================
+    // ENVIRONMENT CONTROLS
+    // =========================================
 
-        this.scene.add(
-            this.accentLight
+    setEnvironmentProfile(name) {
+
+        this.industrialEnvironment?.setProfile(
+            name
         );
+    }
+
+    setEnvironmentWarning(active) {
+
+        this.industrialEnvironment?.setWarning(
+            active
+        );
+    }
+
+    setEnvironmentFlicker(enabled) {
+
+        this.industrialEnvironment?.setFlickerEnabled(
+            enabled
+        );
+    }
+
+    getEnvironmentState() {
+
+        return this.industrialEnvironment
+            ?.getState() ?? null;
+    }
+
+    addEmergencyLight(
+        position,
+        options = {}
+    ) {
+
+        return this.industrialEnvironment
+            ?.addEmergencyLight(
+                position,
+                options
+            ) ?? null;
     }
 
     // =========================================
@@ -693,26 +891,36 @@ export class SceneManager {
 
     resize() {
 
-        if (this.disposed) return;
+        if (this.disposed) {
+
+            return;
+        }
 
         const bounds =
             this.container.getBoundingClientRect();
 
         this.width = Math.max(
+
             1,
+
             Math.floor(bounds.width)
         );
 
         this.height = Math.max(
+
             1,
+
             Math.floor(bounds.height)
         );
 
         this.updateProjection();
 
         this.renderer.setSize(
+
             this.width,
+
             this.height,
+
             false
         );
     }
@@ -720,9 +928,15 @@ export class SceneManager {
     getViewport() {
 
         return {
-            width: this.width,
-            height: this.height,
-            aspect: this.width / this.height
+
+            width:
+                this.width,
+
+            height:
+                this.height,
+
+            aspect:
+                this.width / this.height
         };
     }
 
@@ -738,7 +952,9 @@ export class SceneManager {
             ];
 
         const pixelRatio = Math.min(
+
             window.devicePixelRatio || 1,
+
             quality.pixelRatio
         );
 
@@ -747,28 +963,45 @@ export class SceneManager {
         );
 
         const shadows =
+
             quality.shadows &&
+
             CONFIG.rendering.shadowsEnabled;
 
         const shadowsChanged =
+
             this.renderer.shadowMap.enabled !==
+
             shadows;
 
         this.renderer.shadowMap.enabled =
             shadows;
 
-        this.keyLight.castShadow =
-            shadows;
+        if (this.keyLight) {
+
+            this.keyLight.castShadow =
+                shadows;
+        }
+
+        this.industrialEnvironment?.setQuality(
+            quality.name
+        );
 
         if (shadowsChanged) {
 
             this.scene.traverse(object => {
 
-                if (!object.material) return;
+                if (!object.material) {
+
+                    return;
+                }
 
                 const materials =
+
                     Array.isArray(object.material)
+
                         ? object.material
+
                         : [object.material];
 
                 for (const material of materials) {
@@ -783,20 +1016,30 @@ export class SceneManager {
 
     setQuality(level) {
 
-        if (!Number.isFinite(level)) return;
+        if (!Number.isFinite(level)) {
+
+            return;
+        }
 
         const next =
             THREE.MathUtils.clamp(
+
                 Math.round(level),
+
                 0,
+
                 this.qualityLevels.length - 1
             );
 
-        if (next === this.qualityIndex) return;
+        if (next === this.qualityIndex) {
+
+            return;
+        }
 
         this.qualityIndex = next;
 
         this.lowFPSDuration = 0;
+
         this.highFPSDuration = 0;
 
         this.applyQuality();
@@ -816,59 +1059,77 @@ export class SceneManager {
     updatePerformance(deltaTime) {
 
         if (
+
             !Number.isFinite(deltaTime) ||
+
             deltaTime <= 0 ||
+
             deltaTime > 0.25
+
         ) {
+
             return;
         }
 
         this.frameCount++;
+
         this.frameTime += deltaTime;
 
         if (this.frameTime >= 0.5) {
 
             const measuredFPS =
+
                 this.frameCount /
+
                 this.frameTime;
 
             this.fps =
                 THREE.MathUtils.lerp(
+
                     this.fps,
+
                     measuredFPS,
+
                     0.35
                 );
 
             this.frameCount = 0;
+
             this.frameTime = 0;
         }
 
         if (!CONFIG.rendering.adaptiveQuality) {
+
             return;
         }
 
         if (this.fps < 42) {
 
-            this.lowFPSDuration += deltaTime;
+            this.lowFPSDuration +=
+                deltaTime;
+
             this.highFPSDuration = 0;
 
         } else if (this.fps > 58) {
 
-            this.highFPSDuration += deltaTime;
+            this.highFPSDuration +=
+                deltaTime;
+
             this.lowFPSDuration = 0;
 
         } else {
 
             this.lowFPSDuration = 0;
+
             this.highFPSDuration = 0;
         }
 
-        // Reduce quality after sustained
-        // poor performance.
-
         if (
+
             this.lowFPSDuration >= 3 &&
+
             this.qualityIndex > 0
+
         ) {
 
             this.setQuality(
@@ -876,13 +1137,13 @@ export class SceneManager {
             );
         }
 
-        // Restore quality only after
-        // sustained performance recovery.
-
         if (
+
             this.highFPSDuration >= 15 &&
+
             this.qualityIndex <
                 this.qualityLevels.length - 1
+
         ) {
 
             this.setQuality(
@@ -920,7 +1181,13 @@ export class SceneManager {
                 info.memory.textures,
 
             projection:
-                this.getCameraProjection()
+                this.getCameraProjection(),
+
+            industrialMaterials:
+                this.getMaterialStats(),
+
+            industrialEnvironment:
+                this.getEnvironmentState()
         };
     }
 
@@ -931,9 +1198,13 @@ export class SceneManager {
     render(deltaTime = 1 / 60) {
 
         if (
+
             this.disposed ||
+
             this.contextLost
+
         ) {
+
             return;
         }
 
@@ -941,8 +1212,14 @@ export class SceneManager {
             deltaTime
         );
 
+        this.industrialEnvironment?.update(
+            deltaTime
+        );
+
         this.renderer.render(
+
             this.scene,
+
             this.camera
         );
     }
@@ -971,22 +1248,47 @@ export class SceneManager {
 
         this.handleContextRestored = () => {
 
-            this.contextLost = false;
+            try {
 
-            this.applyQuality();
+                // Rebuild the procedural reflection
+                // map after GPU context recovery.
 
-            console.info(
-                "Ricochet: WebGL context restored."
-            );
+                this.industrialEnvironment
+                    ?.createEnvironmentMap();
+
+                this.contextLost = false;
+
+                this.applyQuality();
+
+                console.info(
+                    "Ricochet: WebGL context restored."
+                );
+
+            } catch (error) {
+
+                this.contextLost = true;
+
+                console.error(
+
+                    "Ricochet: WebGL recovery failed.",
+
+                    error
+                );
+            }
         };
 
         window.addEventListener(
+
             "resize",
+
             this.handleResize
         );
 
         if (
-            typeof ResizeObserver !== "undefined"
+
+            typeof ResizeObserver !==
+                "undefined"
+
         ) {
 
             this.resizeObserver =
@@ -1003,12 +1305,16 @@ export class SceneManager {
             this.renderer.domElement;
 
         canvas.addEventListener(
+
             "webglcontextlost",
+
             this.handleContextLost
         );
 
         canvas.addEventListener(
+
             "webglcontextrestored",
+
             this.handleContextRestored
         );
     }
@@ -1019,12 +1325,17 @@ export class SceneManager {
 
     dispose() {
 
-        if (this.disposed) return;
+        if (this.disposed) {
+
+            return;
+        }
 
         this.disposed = true;
 
         window.removeEventListener(
+
             "resize",
+
             this.handleResize
         );
 
@@ -1034,18 +1345,44 @@ export class SceneManager {
             this.renderer.domElement;
 
         canvas.removeEventListener(
+
             "webglcontextlost",
+
             this.handleContextLost
         );
 
         canvas.removeEventListener(
+
             "webglcontextrestored",
+
             this.handleContextRestored
         );
 
+        // Dispose the reflection render target
+        // and lighting resources first.
+
+        this.industrialEnvironment?.dispose();
+
         const geometries = new Set();
+
         const materials = new Set();
+
         const textures = new Set();
+
+        // Identify resources owned by the
+        // industrial material library.
+
+        const sharedMaterials = new Set(
+
+            this.materials
+                ?.materialCache.values() ?? []
+        );
+
+        const sharedTextures =
+
+            this.materials?.ownedTextures ??
+
+            new Set();
 
         this.scene.traverse(object => {
 
@@ -1056,39 +1393,71 @@ export class SceneManager {
                 );
             }
 
-            if (object.material) {
+            if (!object.material) {
 
-                const list =
-                    Array.isArray(object.material)
-                        ? object.material
-                        : [object.material];
+                return;
+            }
 
-                for (const material of list) {
+            const list =
+
+                Array.isArray(object.material)
+
+                    ? object.material
+
+                    : [object.material];
+
+            for (const material of list) {
+
+                if (!sharedMaterials.has(material)) {
 
                     materials.add(material);
+                }
 
-                    for (
-                        const value of
-                        Object.values(material)
+                for (
+
+                    const value of
+                    Object.values(material)
+
+                ) {
+
+                    if (
+
+                        value?.isTexture &&
+
+                        !sharedTextures.has(value)
+
                     ) {
 
-                        if (value?.isTexture) {
-
-                            textures.add(value);
-                        }
+                        textures.add(value);
                     }
                 }
             }
         });
 
-        if (this.scene.background?.isTexture) {
+        if (
+
+            this.scene.background?.isTexture &&
+
+            !sharedTextures.has(
+                this.scene.background
+            )
+
+        ) {
 
             textures.add(
                 this.scene.background
             );
         }
 
-        if (this.scene.environment?.isTexture) {
+        if (
+
+            this.scene.environment?.isTexture &&
+
+            !sharedTextures.has(
+                this.scene.environment
+            )
+
+        ) {
 
             textures.add(
                 this.scene.environment
@@ -1110,13 +1479,17 @@ export class SceneManager {
             material.dispose();
         }
 
-        this.keyLight.shadow.dispose();
+        this.materials?.dispose();
 
         this.scene.clear();
 
         this.renderer.dispose();
 
         canvas.remove();
+
+        this.materials = null;
+
+        this.industrialEnvironment = null;
     }
 }
 
