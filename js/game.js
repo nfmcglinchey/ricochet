@@ -1,10 +1,7 @@
 /**
  * RICOCHET
- * Central Game Coordinator
- * Version: 0.0.2
- *
- * Match lifecycle, consistent match arenas,
- * scoring and fixed-timestep simulation.
+ * Central Game Engine
+ * Version: 0.0.3
  */
 
 import { CONFIG } from "./config.js";
@@ -13,7 +10,7 @@ import {
   getArenaForRound,
   getSpawnPoint,
   scaleArena,
-  distanceToEdge
+  updateArena
 } from "./arenas.js";
 
 import {
@@ -44,14 +41,8 @@ import {
   getPowerupStatus
 } from "./powerups.js";
 
-const M = CONFIG.match;
 const S = CONFIG.simulation;
-const P = CONFIG.player;
-const B = CONFIG.projectile;
-
-// --------------------------------------------------
-// Game states
-// --------------------------------------------------
+const M = CONFIG.match;
 
 export const GAME_STATES = Object.freeze({
   MENU: "menu",
@@ -64,13 +55,45 @@ export const GAME_STATES = Object.freeze({
   DESTROYED: "destroyed"
 });
 
-// --------------------------------------------------
-// Game coordinator
-// --------------------------------------------------
+const TIMING = Object.freeze({
+  contractionStart: 15,
+  acceleratedContraction: 30,
+  finalContraction: 45,
+  finalCollapse: 65,
+  contractionWarning: 3,
+  roundEndDuration: 2.5
+});
+
+function noop() {}
+
+function copy(value) {
+  return JSON.parse(
+    JSON.stringify(value)
+  );
+}
+
+function interpolate(a, b, t) {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+function formatPlacement(placement) {
+  if (placement === 1) return "1ST";
+  if (placement === 2) return "2ND";
+  if (placement === 3) return "3RD";
+
+  return `${placement}TH`;
+}
+
+// ==========================================
+// CENTRAL GAME ENGINE
+// ==========================================
 
 export class RicochetGame {
 
   constructor(canvas, options = {}) {
+    if (!canvas) {
+      throw new Error("Game canvas is required.");
+    }
 
     this.canvas = canvas;
 
@@ -79,85 +102,49 @@ export class RicochetGame {
 
     this.settings = {
       ...CONFIG.settings,
-      difficulty: CONFIG.ai.defaultDifficulty,
-      ...options.settings
+
+      difficulty:
+        CONFIG.ai.defaultDifficulty,
+
+      ...(options.settings ?? {})
     };
 
     this.callbacks = {
       onStateChange:
-        options.onStateChange ?? (() => {}),
+        options.onStateChange ?? noop,
+
       onUpdate:
-        options.onUpdate ?? (() => {}),
+        options.onUpdate ?? noop,
+
       onEvent:
-        options.onEvent ?? (() => {}),
+        options.onEvent ?? noop,
+
       onRoundEnd:
-        options.onRoundEnd ?? (() => {}),
+        options.onRoundEnd ?? noop,
+
       onMatchEnd:
-        options.onMatchEnd ?? (() => {}),
+        options.onMatchEnd ?? noop,
+
       onModeChange:
-        options.onModeChange ?? (() => {}),
+        options.onModeChange ?? noop,
+
       onError:
-        options.onError ?? (() => {})
+        options.onError ?? noop
     };
-
-    this.world = null;
-    this.originalArena = null;
-
-    // Arena selection is now match-level.
-    this.matchArenaSelection = null;
-    this.lastArenaSelection = null;
-
-    this.roundNumber = 0;
-    this.totalRounds = M.rounds;
-
-    this.roundElapsed = 0;
-    this.countdownRemaining = 0;
-
-    this.suddenDeathElapsed = 0;
-    this.arenaScale = 1;
-
-    this.roundEndRemaining = 0;
-    this.roundResults = [];
-
-    this.practice = false;
-
-    this.scores = new Map();
-    this.roundWins = new Map();
-
-    this.lastRoundResult = null;
-    this.lastMatchResult = null;
-
-    this.accumulator = 0;
-    this.lastFrameTime = null;
-    this.frameRequest = null;
-
-    this.running = false;
-    this.destroyed = false;
-
-    this.fps = 60;
 
     this.renderer = createRenderer(canvas);
 
-    this.renderer.setReducedMotion(
-      this.settings.reducedMotion
-    );
-
     this.controls = createControls(
       canvas,
+      () => this.renderer.getViewport(),
       {
-        getViewport:
-          () => this.renderer.getViewport(),
+        enabled: false,
 
-        onModeChange:
-          mode => this.callbacks.onModeChange(mode)
+        onModeChange: mode => {
+          this.callbacks.onModeChange(mode);
+        }
       }
     );
-
-    this.controls.setTrajectoryEnabled(
-      this.settings.trajectoryEnabled
-    );
-
-    this.controls.setEnabled(false);
 
     this.ai = createAI(
       [],
@@ -166,17 +153,58 @@ export class RicochetGame {
 
     this.powerups = createPowerupManager();
 
+    this.practice = false;
+
+    this.round = 0;
+    this.totalRounds = M.rounds;
+
+    this.roundElapsed = 0;
+    this.countdown = 0;
+    this.roundEndRemaining = 0;
+
+    this.arenaScale = 1;
+
+    this.originalArena = null;
+
+    this.matchArenaSelection = null;
+    this.lastArenaSelection = null;
+
+    this.matchArenaTemplate = null;
+
+    this.scores = new Map();
+    this.wins = new Map();
+
+    this.roundResults = [];
+
+    this.lastRoundResult = null;
+    this.lastMatchResult = null;
+
+    this.world = null;
+
+    this.accumulator = 0;
+    this.lastFrameTime = null;
+
+    this.animationFrame = null;
+
+    this.running = false;
+    this.destroyed = false;
+
+    this.fps = 60;
+
+    this.lastUpdateTime = 0;
+
     this.frameHandler =
-      timestamp => this.frame(timestamp);
+      time => this.frame(time);
 
     this.visibilityHandler = () => {
-
-      if (document.hidden) {
-
+      if (
+        document.hidden &&
+        (
+          this.isCombatActive() ||
+          this.state === GAME_STATES.COUNTDOWN
+        )
+      ) {
         this.pause();
-
-        this.accumulator = 0;
-        this.lastFrameTime = null;
       }
     };
 
@@ -186,14 +214,29 @@ export class RicochetGame {
     );
 
     this.createMenuWorld();
+
+    this.controls.setEnabled?.(false);
+
+    this.renderer.setReducedMotion(
+      this.settings.reducedMotion
+    );
+
     this.startLoop();
   }
 
-  // ------------------------------------------------
-  // State transitions
-  // ------------------------------------------------
+  // ========================================
+  // STATE MANAGEMENT
+  // ========================================
+
+  isCombatActive() {
+    return (
+      this.state === GAME_STATES.PLAYING ||
+      this.state === GAME_STATES.SUDDEN_DEATH
+    );
+  }
 
   setState(nextState) {
+    if (this.destroyed) return;
 
     if (this.state === nextState) {
       return;
@@ -204,10 +247,13 @@ export class RicochetGame {
     this.state = nextState;
 
     const active =
-      nextState === GAME_STATES.PLAYING ||
-      nextState === GAME_STATES.SUDDEN_DEATH;
+      this.isCombatActive();
 
-    this.controls.setEnabled(active);
+    this.controls.setEnabled?.(active);
+
+    if (!active) {
+      this.resetInput();
+    }
 
     this.callbacks.onStateChange(
       nextState,
@@ -216,217 +262,268 @@ export class RicochetGame {
     );
   }
 
-  isCombatActive() {
+  resetInput() {
+    this.controls.reset?.();
+    this.controls.clear?.();
+    this.controls.clearActions?.();
+    this.controls.cancelInput?.();
 
-    return (
-      this.state === GAME_STATES.PLAYING ||
-      this.state === GAME_STATES.SUDDEN_DEATH
+    if (this.world) {
+      for (const player of this.world.players) {
+        player.inputX = 0;
+        player.inputY = 0;
+        player.inputStrength = 0;
+
+        player.moveX = 0;
+        player.moveY = 0;
+        player.moveStrength = 0;
+      }
+    }
+  }
+
+  emit(type, data = {}) {
+    const event = {
+      type,
+
+      time: this.world?.time ?? 0,
+
+      round: this.round,
+
+      ...data
+    };
+
+    this.callbacks.onEvent(event);
+
+    return event;
+  }
+
+  dispatchPhysicsEvents() {
+    if (!this.world) return;
+
+    const events = drainEvents(this.world);
+
+    if (!events.length) return;
+
+    this.renderer.handleEvents(events);
+
+    for (const event of events) {
+      this.callbacks.onEvent(event);
+    }
+  }
+
+  // ========================================
+  // PLAYER CREATION
+  // ========================================
+
+  createPlayers(arena) {
+    return CONFIG.players.map(
+      (identity, index) => {
+        const spawn = getSpawnPoint(
+          arena,
+          index
+        );
+
+        const player = createPlayer(
+          identity,
+          spawn
+        );
+
+        player.score =
+          this.scores.get(player.id) ?? 0;
+
+        player.placement = null;
+
+        return player;
+      }
     );
   }
 
   getHumanPlayer() {
-
     return this.world?.players.find(
       player => player.human
     ) ?? null;
   }
 
-  // ------------------------------------------------
-  // Match-level arena selection
-  // ------------------------------------------------
-
-  selectMatchArena() {
-
-    const count = Math.max(
-      1,
-      M.arenaRotation.length
-    );
-
-    const choices = Array.from(
-      { length: count },
-      (_, index) => index + 1
-    );
-
-    // Avoid repeating the previous arena
-    // when alternatives are available.
-
-    const available = choices.filter(
-      selection =>
-        selection !== this.lastArenaSelection
-    );
-
-    const pool = available.length
-      ? available
-      : choices;
-
-    const selection = pool[
-      Math.floor(Math.random() * pool.length)
-    ];
-
-    this.matchArenaSelection = selection;
-    this.lastArenaSelection = selection;
-
-    return selection;
-  }
-
-  // ------------------------------------------------
-  // Menu background
-  // ------------------------------------------------
+  // ========================================
+  // MENU WORLD
+  // ========================================
 
   createMenuWorld() {
+    const arena = getArenaForRound(1);
 
-    const arena = getArenaForRound(
-      this.lastArenaSelection ?? 1
-    );
-
-    const players = CONFIG.players.map(
-      (identity, index) => {
-
-        const player = createPlayer(
-          identity,
-          getSpawnPoint(arena, index)
-        );
-
-        player.protection = 0;
-
-        return player;
-      }
-    );
+    const players =
+      this.createPlayers(arena);
 
     this.world = createPhysicsWorld(
       arena,
       players
     );
 
-    this.originalArena = arena;
+    this.originalArena = copy(arena);
+
+    this.arenaScale = 1;
+
+    this.renderer.clearEffects();
   }
 
-  // ------------------------------------------------
-  // Match initialization
-  // ------------------------------------------------
+  // ========================================
+  // MATCH ARENA SELECTION
+  // ========================================
 
-  startMatch(options = {}) {
+  selectMatchArena() {
+    const rotation =
+      M.arenaRotation ?? [];
 
-    if (this.destroyed) return false;
+    const count = Math.max(
+      1,
+      rotation.length
+    );
 
-    this.practice = Boolean(options.practice);
-
-    this.totalRounds = this.practice
-      ? 1
-      : M.rounds;
-
-    // Select the arena once per competition.
-    // Restarting a match preserves its arena.
+    let available = Array.from(
+      { length: count },
+      (_, index) => index + 1
+    );
 
     if (
-      !options.keepArena ||
-      this.matchArenaSelection === null
+      available.length > 1 &&
+      this.lastArenaSelection !== null
     ) {
-      this.selectMatchArena();
+      available = available.filter(
+        selection =>
+          selection !== this.lastArenaSelection
+      );
     }
 
-    this.roundNumber = 0;
+    const selection =
+      available[
+        Math.floor(
+          Math.random() * available.length
+        )
+      ];
+
+    this.lastArenaSelection = selection;
+
+    return selection;
+  }
+
+  // ========================================
+  // START MATCH
+  // ========================================
+
+  startMatch(options = {}) {
+    if (this.destroyed) return;
+
+    this.practice =
+      Boolean(options.practice);
+
+    this.totalRounds =
+      this.practice ? 1 : M.rounds;
+
+    this.round = 0;
+
+    this.roundElapsed = 0;
+    this.countdown = 0;
+    this.roundEndRemaining = 0;
+
     this.roundResults = [];
 
     this.lastRoundResult = null;
     this.lastMatchResult = null;
 
+    this.previousState = null;
+
     this.scores.clear();
-    this.roundWins.clear();
+    this.wins.clear();
 
     for (const identity of CONFIG.players) {
-
       this.scores.set(identity.id, 0);
-      this.roundWins.set(identity.id, 0);
+      this.wins.set(identity.id, 0);
     }
 
-    this.controls.reset();
-    this.controls.setMode("move");
+    if (
+      !options.keepArena ||
+      !this.matchArenaTemplate
+    ) {
+      this.matchArenaSelection =
+        this.selectMatchArena();
 
-    this.renderer.clearEffects();
+      this.matchArenaTemplate = copy(
+        getArenaForRound(
+          this.matchArenaSelection
+        )
+      );
+    }
 
     this.powerups.resetMatch(
       this.totalRounds
     );
 
-    this.previousState = null;
+    this.resetInput();
+
+    this.renderer.clearEffects();
 
     this.accumulator = 0;
     this.lastFrameTime = null;
 
     this.startNextRound();
-
-    return true;
   }
 
   startPractice() {
-
-    return this.startMatch({
+    this.startMatch({
       practice: true
     });
   }
 
   restartMatch() {
-
-    return this.startMatch({
+    this.startMatch({
       practice: this.practice,
       keepArena: true
     });
   }
 
-  // ------------------------------------------------
-  // Round initialization
-  // ------------------------------------------------
+  // ========================================
+  // ROUND INITIALIZATION
+  // ========================================
 
   startNextRound() {
+    if (this.destroyed) return;
 
-    if (
-      this.roundNumber >= this.totalRounds
-    ) {
-
+    if (this.round >= this.totalRounds) {
       this.finishMatch();
+
       return;
     }
 
-    this.roundNumber++;
+    this.round++;
 
     this.roundElapsed = 0;
-    this.suddenDeathElapsed = 0;
-    this.arenaScale = 1;
 
-    this.countdownRemaining =
-      M.countdownDuration;
+    this.countdown =
+      M.countdownDuration ?? 3;
 
     this.roundEndRemaining = 0;
-    this.lastRoundResult = null;
 
-    // Every round uses a fresh copy of the
-    // same arena selected for this match.
+    this.arenaScale = 1;
 
-    this.originalArena = getArenaForRound(
-      this.matchArenaSelection ?? 1
+    this.originalArena = copy(
+      this.matchArenaTemplate
     );
 
-    const players = CONFIG.players.map(
-      (identity, index) => {
-
-        const player = createPlayer(
-          identity,
-          getSpawnPoint(
-            this.originalArena,
-            index
-          )
-        );
-
-        player.score =
-          this.scores.get(identity.id) ?? 0;
-
-        return player;
-      }
+    const arena = copy(
+      this.originalArena
     );
+
+    arena.scale = 1;
+    arena.contracting = false;
+    arena.contractionWarning = false;
+    arena.contractionPhase = "normal";
+    arena.fullyCollapsed = false;
+
+    const players =
+      this.createPlayers(arena);
 
     this.world = createPhysicsWorld(
-      this.originalArena,
+      arena,
       players
     );
 
@@ -434,11 +531,10 @@ export class RicochetGame {
 
     this.powerups.startRound(
       this.world,
-      this.roundNumber
+      this.round
     );
 
-    this.controls.reset();
-    this.controls.setMode("move");
+    this.resetInput();
 
     this.renderer.clearEffects();
 
@@ -446,107 +542,306 @@ export class RicochetGame {
       GAME_STATES.COUNTDOWN
     );
 
-    this.callbacks.onEvent({
-      type: "roundStarted",
-      round: this.roundNumber,
+    this.emit("roundStarted", {
+      arena: arena.name,
+
+      arenaId: arena.id,
+
+      totalRounds: this.totalRounds
+    });
+  }
+
+  // ========================================
+  // COUNTDOWN
+  // ========================================
+
+  updateCountdown(dt) {
+    this.countdown = Math.max(
+      0,
+      this.countdown - dt
+    );
+
+    if (this.countdown > 0) {
+      return;
+    }
+
+    this.roundElapsed = 0;
+
+    this.world.time = 0;
+
+    this.resetInput();
+
+    this.setState(
+      GAME_STATES.PLAYING
+    );
+
+    this.emit("combatStarted", {
       arena: this.world.arena.name
     });
   }
 
-  // ------------------------------------------------
-  // Countdown
-  // ------------------------------------------------
+  // ========================================
+  // ARENA CONTRACTION
+  // ========================================
 
-  updateCountdown(dt) {
-
-    this.countdownRemaining = Math.max(
-      0,
-      this.countdownRemaining - dt
-    );
-
-    if (this.countdownRemaining <= 0) {
-
-      this.setState(
-        GAME_STATES.PLAYING
-      );
-
-      this.callbacks.onEvent({
-        type: "combatStarted",
-        round: this.roundNumber
-      });
+  getContractionScale(elapsed) {
+    if (
+      elapsed < TIMING.contractionStart
+    ) {
+      return 1;
     }
+
+    if (
+      elapsed <
+      TIMING.acceleratedContraction
+    ) {
+      const progress =
+        (
+          elapsed -
+          TIMING.contractionStart
+        ) /
+        (
+          TIMING.acceleratedContraction -
+          TIMING.contractionStart
+        );
+
+      return interpolate(
+        1,
+        0.78,
+        progress
+      );
+    }
+
+    if (
+      elapsed <
+      TIMING.finalContraction
+    ) {
+      const progress =
+        (
+          elapsed -
+          TIMING.acceleratedContraction
+        ) /
+        (
+          TIMING.finalContraction -
+          TIMING.acceleratedContraction
+        );
+
+      return interpolate(
+        0.78,
+        0.32,
+        progress
+      );
+    }
+
+    if (
+      elapsed <
+      TIMING.finalCollapse
+    ) {
+      const progress =
+        (
+          elapsed -
+          TIMING.finalContraction
+        ) /
+        (
+          TIMING.finalCollapse -
+          TIMING.finalContraction
+        );
+
+      return interpolate(
+        0.32,
+        0.015,
+        progress
+      );
+    }
+
+    return 0;
   }
 
-  // ------------------------------------------------
-  // Sudden death
-  // ------------------------------------------------
+  getContractionPhase(elapsed) {
+    if (
+      elapsed < TIMING.contractionStart
+    ) {
+      return "normal";
+    }
+
+    if (
+      elapsed <
+      TIMING.acceleratedContraction
+    ) {
+      return "gradual";
+    }
+
+    if (
+      elapsed <
+      TIMING.finalContraction
+    ) {
+      return "accelerated";
+    }
+
+    return "final";
+  }
 
   beginSuddenDeath() {
-
-    this.suddenDeathElapsed = 0;
+    if (
+      this.state ===
+      GAME_STATES.SUDDEN_DEATH
+    ) {
+      return;
+    }
 
     this.setState(
       GAME_STATES.SUDDEN_DEATH
     );
 
-    this.callbacks.onEvent({
-      type: "suddenDeath",
-      round: this.roundNumber
+    this.emit("suddenDeath", {
+      elapsed: this.roundElapsed
     });
   }
 
-  updateSuddenDeath(dt) {
+  updateArenaGeometry(dt) {
+    if (!this.world?.arena) return;
 
-    this.suddenDeathElapsed += dt;
+    const elapsed = this.roundElapsed;
 
-    const progress = clamp(
-      this.suddenDeathElapsed /
-        Math.max(
-          M.suddenDeathDuration,
-          0.001
-        ),
-      0,
-      1
-    );
+    const phase =
+      this.getContractionPhase(elapsed);
 
-    this.arenaScale =
-      1 -
-      (1 - M.suddenDeathMinimumScale) *
-      progress;
+    const scale =
+      this.getContractionScale(elapsed);
 
-    if (this.originalArena.shrinkable) {
+    const contracting =
+      elapsed >= TIMING.contractionStart;
 
-      this.world.arena = scaleArena(
-        this.originalArena,
-        this.arenaScale
-      );
+    const warning =
+      elapsed >=
+        TIMING.contractionStart -
+        TIMING.contractionWarning &&
+      !contracting;
+
+    const previousPhase =
+      this.world.arena.contractionPhase ??
+      "normal";
+
+    const previousWarning =
+      this.world.arena.contractionWarning;
+
+    if (
+      warning &&
+      !previousWarning
+    ) {
+      this.emit("contractionWarning", {
+        remaining:
+          TIMING.contractionStart -
+          elapsed
+      });
     }
+
+    if (
+      contracting &&
+      this.state === GAME_STATES.PLAYING
+    ) {
+      this.beginSuddenDeath();
+    }
+
+    if (phase !== previousPhase) {
+      this.emit("contractionPhase", {
+        phase,
+        scale
+      });
+    }
+
+    this.arenaScale = scale;
+
+    // Preserve the original arena as the
+    // source of every contraction step.
+    // Never scale an already-scaled arena.
+
+    let arena;
+
+    if (scale <= 0) {
+      arena = {
+        ...this.world.arena,
+
+        surfaces: [],
+        holes: [],
+        barriers: [],
+        powerupPoints: [],
+
+        tiles: (
+          this.world.arena.tiles ?? []
+        ).map(tile => ({
+          ...tile,
+
+          collapsed: true,
+          warning: false
+        })),
+
+        scale: 0,
+
+        fullyCollapsed: true
+      };
+    } else {
+      arena = contracting
+        ? scaleArena(
+            this.originalArena,
+            scale
+          )
+        : this.world.arena;
+
+      // Update moving barriers and other
+      // arena-specific environmental features.
+
+      const updated = updateArena(
+        arena,
+        elapsed,
+        dt
+      );
+
+      if (
+        updated &&
+        Array.isArray(updated.surfaces)
+      ) {
+        arena = updated;
+      }
+    }
+
+    arena.scale = scale;
+
+    arena.contracting = contracting;
+
+    arena.contractionWarning = warning;
+
+    arena.contractionPhase = phase;
+
+    arena.fullyCollapsed =
+      scale <= 0 ||
+      Boolean(arena.fullyCollapsed);
+
+    this.world.arena = arena;
   }
 
-  // ------------------------------------------------
-  // Combat simulation
-  // ------------------------------------------------
+  // ========================================
+  // ACTIVE COMBAT
+  // ========================================
 
   updateCombat(dt) {
-
     if (!this.world) return;
 
     this.roundElapsed += dt;
 
-    if (
-      this.state === GAME_STATES.SUDDEN_DEATH
-    ) {
-      this.updateSuddenDeath(dt);
+    this.updateArenaGeometry(dt);
+
+    const human =
+      this.getHumanPlayer();
+
+    if (human?.alive) {
+      processInputActions(
+        this.controls,
+        this.world,
+        human,
+        activatePowerup
+      );
     }
-
-    const human = this.getHumanPlayer();
-
-    processInputActions(
-      this.controls,
-      this.world,
-      human,
-      activatePowerup
-    );
 
     this.ai.update(
       this.world,
@@ -569,93 +864,51 @@ export class RicochetGame {
     const survivors =
       getSurvivors(this.world);
 
-    if (survivors.length <= 1) {
-
-      this.finishRound("elimination");
-      return;
-    }
-
-    if (
-      this.state === GAME_STATES.PLAYING &&
-      this.roundElapsed >= M.roundDuration
-    ) {
-
-      if (M.suddenDeathEnabled) {
-
-        this.beginSuddenDeath();
-
-      } else {
-
-        this.finishRound("timeLimit");
-      }
+    if (survivors.length === 1) {
+      this.finishRound(
+        "lastSurvivor"
+      );
 
       return;
     }
 
-    if (
-      this.state === GAME_STATES.SUDDEN_DEATH &&
-      this.suddenDeathElapsed >=
-        M.suddenDeathDuration
-    ) {
+    if (survivors.length === 0) {
+      this.finishRound(
+        "simultaneousElimination"
+      );
 
-      this.finishRound("timeLimit");
+      return;
     }
+
+    // No distance-to-center tiebreaker.
+    // No timer-based winner selection.
+    // Combat continues until elimination.
   }
 
-  // ------------------------------------------------
-  // Physics event distribution
-  // ------------------------------------------------
-
-  dispatchPhysicsEvents() {
-
-    if (!this.world) return;
-
-    const events = drainEvents(this.world);
-
-    if (!events.length) return;
-
-    this.renderer.handleEvents(events);
-
-    for (const event of events) {
-
-      this.callbacks.onEvent(event);
-    }
-  }
-
-  // ------------------------------------------------
-  // Round placement
-  // ------------------------------------------------
+  // ========================================
+  // ROUND PLACEMENTS
+  // ========================================
 
   calculatePlacements() {
+    const players =
+      this.world.players;
 
-    const survivors =
-      getSurvivors(this.world);
+    const survivors = players.filter(
+      player => player.alive
+    );
 
-    survivors.sort((a, b) => {
-
-      const safetyA = distanceToEdge(
-        this.world.arena,
-        a.x,
-        a.y
-      );
-
-      const safetyB = distanceToEdge(
-        this.world.arena,
-        b.x,
-        b.y
-      );
-
-      return (
-        safetyB - safetyA ||
-        a.id - b.id
-      );
-    });
-
-    const eliminated = this.world.players
+    const eliminated = players
       .filter(player => !player.alive)
-      .sort((a, b) =>
-        (b.eliminationTime ?? 0) -
-        (a.eliminationTime ?? 0)
+      .sort(
+        (a, b) =>
+          (
+            b.eliminationTime ??
+            this.world.time
+          ) -
+          (
+            a.eliminationTime ??
+            this.world.time
+          )
       );
 
     const ordered = [
@@ -663,27 +916,47 @@ export class RicochetGame {
       ...eliminated
     ];
 
-    const results = [];
+    const placements = [];
 
-    let previous = null;
+    let previousPlayer = null;
     let previousPlacement = 0;
 
-    for (let i = 0; i < ordered.length; i++) {
+    const tieTolerance =
+      S.fixedTimeStep * 1.01;
 
-      const player = ordered[i];
+    for (
+      let index = 0;
+      index < ordered.length;
+      index++
+    ) {
+      const player = ordered[index];
 
-      let placement = i + 1;
+      let placement = index + 1;
 
-      if (
-        previous &&
-        !previous.alive &&
-        !player.alive &&
-        Math.abs(
-          previous.eliminationTime -
-          player.eliminationTime
-        ) < 0.000001
-      ) {
-        placement = previousPlacement;
+      if (previousPlayer) {
+        const simultaneous =
+          !player.alive &&
+          !previousPlayer.alive &&
+          Math.abs(
+            (
+              player.eliminationTime ??
+              this.world.time
+            ) -
+            (
+              previousPlayer.eliminationTime ??
+              this.world.time
+            )
+          ) <= tieTolerance;
+
+        if (
+          simultaneous ||
+          (
+            player.alive &&
+            previousPlayer.alive
+          )
+        ) {
+          placement = previousPlacement;
+        }
       }
 
       const points =
@@ -693,30 +966,43 @@ export class RicochetGame {
 
       player.placement = placement;
 
-      results.push({
+      placements.push({
         id: player.id,
+
         name: player.name,
         color: player.color,
         human: player.human,
+
         placement,
         points,
+
         alive: player.alive,
-        eliminatedBy: player.eliminatedBy
+
+        instability:
+          Math.round(
+            player.instability ?? 0
+          ),
+
+        eliminatedBy:
+          player.eliminatedBy ?? null,
+
+        eliminationTime:
+          player.eliminationTime ?? null
       });
 
-      previous = player;
+      previousPlayer = player;
+
       previousPlacement = placement;
     }
 
-    return results;
+    return placements;
   }
 
-  // ------------------------------------------------
-  // Finish round and award points
-  // ------------------------------------------------
+  // ========================================
+  // ROUND COMPLETION
+  // ========================================
 
   finishRound(reason) {
-
     if (!this.isCombatActive()) {
       return;
     }
@@ -724,88 +1010,100 @@ export class RicochetGame {
     const placements =
       this.calculatePlacements();
 
-    for (const result of placements) {
+    const winners = placements.filter(
+      player => player.placement === 1
+    );
 
+    const draw = winners.length !== 1;
+
+    for (const result of placements) {
       const score =
-        (this.scores.get(result.id) ?? 0) +
-        result.points;
+        this.scores.get(result.id) ?? 0;
 
       this.scores.set(
         result.id,
-        score
+        score + result.points
       );
 
-      if (result.placement === 1) {
-
-        this.roundWins.set(
+      if (
+        result.placement === 1 &&
+        !draw
+      ) {
+        this.wins.set(
           result.id,
-          (this.roundWins.get(result.id) ?? 0) + 1
+
+          (
+            this.wins.get(result.id) ?? 0
+          ) + 1
         );
       }
 
-      const player = this.world.players.find(
-        item => item.id === result.id
-      );
+      const player =
+        this.world.players.find(
+          item => item.id === result.id
+        );
 
       if (player) {
-        player.score = score;
+        player.score =
+          this.scores.get(result.id);
       }
-
-      result.totalScore = score;
     }
 
-    const winners = placements.filter(
-      result => result.placement === 1
-    );
-
     const result = {
-      round: this.roundNumber,
-      arena: this.world.arena.name,
-      reason,
-      duration: this.roundElapsed,
-      placements,
-      winners
-    };
+      round: this.round,
 
-    this.roundResults.push(result);
+      arena: this.world.arena.name,
+
+      arenaId: this.world.arena.id,
+
+      reason,
+
+      duration: this.roundElapsed,
+
+      placements,
+
+      winners,
+
+      draw
+    };
 
     this.lastRoundResult = result;
 
-    this.powerups.endRound(this.world);
+    this.roundResults.push(result);
+
+    this.powerups.endRound(
+      this.world
+    );
 
     this.dispatchPhysicsEvents();
 
-    this.roundEndRemaining = 2.5;
+    this.resetInput();
+
+    this.roundEndRemaining =
+      TIMING.roundEndDuration;
 
     this.setState(
       GAME_STATES.ROUND_END
     );
 
-    this.callbacks.onRoundEnd(result);
-
-    this.callbacks.onEvent({
-      type: "roundEnded",
-      round: this.roundNumber,
-      winners,
-      reason
+    this.emit("roundEnded", {
+      result
     });
+
+    this.callbacks.onRoundEnd(result);
   }
 
-  // ------------------------------------------------
-  // Between-round transition
-  // ------------------------------------------------
+  // ========================================
+  // BETWEEN ROUNDS
+  // ========================================
 
   updateRoundEnd(dt) {
-
-    this.roundEndRemaining = Math.max(
-      0,
-      this.roundEndRemaining - dt
-    );
+    this.roundEndRemaining -= dt;
 
     for (const player of this.world.players) {
-
       if (!player.alive) {
-        player.fallTime += dt;
+        player.fallTime =
+          (player.fallTime ?? 0) + dt;
       }
     }
 
@@ -813,80 +1111,79 @@ export class RicochetGame {
       return;
     }
 
-    if (
-      this.roundNumber >= this.totalRounds
-    ) {
-
+    if (this.round >= this.totalRounds) {
       this.finishMatch();
-
     } else {
-
       this.startNextRound();
     }
   }
 
-  // ------------------------------------------------
-  // Match standings
-  // ------------------------------------------------
+  // ========================================
+  // MATCH STANDINGS
+  // ========================================
 
   getStandings() {
-
-    const standings = CONFIG.players.map(
-      identity => ({
+    const standings =
+      CONFIG.players.map(identity => ({
         id: identity.id,
+
         name: identity.name,
         color: identity.color,
         human: identity.human,
+
         score:
           this.scores.get(identity.id) ?? 0,
+
         wins:
-          this.roundWins.get(identity.id) ?? 0
-      })
+          this.wins.get(identity.id) ?? 0,
+
+        rank: 0
+      }));
+
+    standings.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.wins - a.wins ||
+        a.id - b.id
     );
 
-    standings.sort((a, b) =>
-      b.score - a.score ||
-      b.wins - a.wins ||
-      a.id - b.id
-    );
+    for (
+      let index = 0;
+      index < standings.length;
+      index++
+    ) {
+      const current = standings[index];
 
-    let previous = null;
-    let previousRank = 0;
-
-    for (let i = 0; i < standings.length; i++) {
-
-      const player = standings[i];
-
-      player.rank = i + 1;
+      const previous =
+        standings[index - 1];
 
       if (
         previous &&
-        player.score === previous.score &&
-        player.wins === previous.wins
+        current.score === previous.score &&
+        current.wins === previous.wins
       ) {
-        player.rank = previousRank;
+        current.rank = previous.rank;
+      } else {
+        current.rank = index + 1;
       }
-
-      previous = player;
-      previousRank = player.rank;
     }
 
     return standings;
   }
 
-  // ------------------------------------------------
-  // Finish match
-  // ------------------------------------------------
+  // ========================================
+  // MATCH COMPLETION
+  // ========================================
 
   finishMatch() {
-
     if (
       this.state === GAME_STATES.MATCH_END
     ) {
       return;
     }
 
-    const standings = this.getStandings();
+    const standings =
+      this.getStandings();
 
     const winners = standings.filter(
       player => player.rank === 1
@@ -898,51 +1195,64 @@ export class RicochetGame {
 
     const result = {
       practice: this.practice,
-      rounds: this.roundNumber,
+
+      rounds: this.round,
+
+      arena:
+        this.matchArenaTemplate?.name ??
+        this.world?.arena?.name,
+
       standings,
+
       winners,
+
+      draw: winners.length > 1,
+
       humanRank: human?.rank ?? null,
-      humanWon: Boolean(
-        human && human.rank === 1
-      ),
-      roundResults: [...this.roundResults]
+
+      humanWon:
+        human?.rank === 1 &&
+        winners.length === 1,
+
+      humanTied:
+        human?.rank === 1 &&
+        winners.length > 1,
+
+      roundResults: [
+        ...this.roundResults
+      ]
     };
 
     this.lastMatchResult = result;
+
+    this.resetInput();
 
     this.setState(
       GAME_STATES.MATCH_END
     );
 
-    this.callbacks.onMatchEnd(result);
-
-    this.callbacks.onEvent({
-      type: "matchEnded",
-      winners,
-      humanWon: result.humanWon
+    this.emit("matchEnded", {
+      result
     });
+
+    this.callbacks.onMatchEnd(result);
   }
 
-  // ------------------------------------------------
-  // Pause and resume
-  // ------------------------------------------------
+  // ========================================
+  // PAUSE AND RESUME
+  // ========================================
 
   pause() {
-
-    const allowed = [
-      GAME_STATES.COUNTDOWN,
-      GAME_STATES.PLAYING,
-      GAME_STATES.SUDDEN_DEATH,
-      GAME_STATES.ROUND_END
-    ];
-
-    if (!allowed.includes(this.state)) {
+    if (
+      !this.isCombatActive() &&
+      this.state !== GAME_STATES.COUNTDOWN
+    ) {
       return false;
     }
 
     this.previousState = this.state;
 
-    this.controls.reset();
+    this.resetInput();
 
     this.accumulator = 0;
     this.lastFrameTime = null;
@@ -955,17 +1265,19 @@ export class RicochetGame {
   }
 
   resume() {
-
     if (
-      this.state !== GAME_STATES.PAUSED ||
-      !this.previousState
+      this.state !== GAME_STATES.PAUSED
     ) {
       return false;
     }
 
-    const nextState = this.previousState;
+    const nextState =
+      this.previousState ??
+      GAME_STATES.PLAYING;
 
     this.previousState = null;
+
+    this.resetInput();
 
     this.accumulator = 0;
     this.lastFrameTime = null;
@@ -976,44 +1288,46 @@ export class RicochetGame {
   }
 
   togglePause() {
-
-    return this.state === GAME_STATES.PAUSED
-      ? this.resume()
-      : this.pause();
-  }
-
-  // ------------------------------------------------
-  // Return to main menu
-  // ------------------------------------------------
-
-  quitMatch() {
-
-    this.controls.reset();
-
-    if (this.world) {
-      this.powerups.endRound(this.world);
+    if (
+      this.state === GAME_STATES.PAUSED
+    ) {
+      return this.resume();
     }
 
-    this.renderer.clearEffects();
+    return this.pause();
+  }
+
+  // ========================================
+  // RETURN TO MENU
+  // ========================================
+
+  quitMatch() {
+    if (this.world) {
+      this.powerups.endRound(
+        this.world
+      );
+    }
+
+    this.resetInput();
+
+    this.round = 0;
+
+    this.roundElapsed = 0;
+
+    this.countdown = 0;
 
     this.previousState = null;
 
-    this.roundNumber = 0;
-    this.roundElapsed = 0;
-    this.countdownRemaining = 0;
-
-    this.suddenDeathElapsed = 0;
-    this.arenaScale = 1;
-
     this.matchArenaSelection = null;
-
-    this.scores.clear();
-    this.roundWins.clear();
-
-    this.roundResults = [];
+    this.matchArenaTemplate = null;
 
     this.lastRoundResult = null;
     this.lastMatchResult = null;
+
+    this.roundResults = [];
+
+    this.scores.clear();
+    this.wins.clear();
 
     this.accumulator = 0;
     this.lastFrameTime = null;
@@ -1023,345 +1337,442 @@ export class RicochetGame {
     this.setState(
       GAME_STATES.MENU
     );
-
-    return true;
   }
 
-  // ------------------------------------------------
-  // Settings
-  // ------------------------------------------------
+  // ========================================
+  // SETTINGS
+  // ========================================
 
-  updateSettings(settings = {}) {
+  updateSettings(updates = {}) {
+    const next = {
+      ...this.settings
+    };
+
+    const difficulty =
+      updates.difficulty;
 
     if (
-      settings.difficulty &&
-      CONFIG.ai.difficulties[
-        settings.difficulty
-      ]
+      difficulty &&
+      CONFIG.ai.difficulties[difficulty]
     ) {
-
-      this.settings.difficulty =
-        settings.difficulty;
-
-      this.ai.setDifficulty(
-        settings.difficulty
-      );
+      next.difficulty = difficulty;
     }
 
     const booleanSettings = [
       "soundEnabled",
       "hapticsEnabled",
       "trajectoryEnabled",
-      "reducedMotion"
+      "reducedMotion",
+      "autoFire"
     ];
 
     for (const key of booleanSettings) {
-
-      if (typeof settings[key] === "boolean") {
-
-        this.settings[key] = settings[key];
+      if (
+        typeof updates[key] === "boolean"
+      ) {
+        next[key] = updates[key];
       }
     }
 
     if (
-      Number.isFinite(settings.masterVolume)
+      Number.isFinite(
+        updates.masterVolume
+      )
     ) {
-
-      this.settings.masterVolume = clamp(
-        settings.masterVolume,
+      next.masterVolume = clamp(
+        updates.masterVolume,
         0,
         1
       );
     }
 
-    this.controls.setTrajectoryEnabled(
-      this.settings.trajectoryEnabled
+    this.settings = next;
+
+    this.ai.setDifficulty(
+      next.difficulty
     );
 
     this.renderer.setReducedMotion(
-      this.settings.reducedMotion
+      next.reducedMotion
     );
 
-    return { ...this.settings };
+    this.controls.updateSettings?.(
+      next
+    );
+
+    this.controls.setTrajectoryEnabled?.(
+      next.trajectoryEnabled
+    );
+
+    return {
+      ...this.settings
+    };
   }
 
-  // ------------------------------------------------
-  // Interface controls
-  // ------------------------------------------------
+  // ========================================
+  // CONTROL BINDINGS
+  // ========================================
 
-  bindControlButtons(buttons) {
+  bindControlButtons(buttons = {}) {
+    this.controls.bindButtons?.(
+      buttons
+    );
+  }
 
-    this.controls.bindButtons(buttons);
+  bindJoystick(elements = {}) {
+    this.controls.bindJoystick?.(
+      elements
+    );
   }
 
   setControlMode(mode) {
+    this.controls.setMode?.(mode);
+  }
 
-    return this.controls.setMode(mode);
+  requestFire() {
+    if (!this.isCombatActive()) {
+      return false;
+    }
+
+    this.controls.requestFire?.();
+
+    return true;
   }
 
   requestPowerup() {
+    if (!this.isCombatActive()) {
+      return false;
+    }
 
-    return this.controls.requestPowerup();
+    const human =
+      this.getHumanPlayer();
+
+    if (!human?.alive) {
+      return false;
+    }
+
+    return activatePowerup(
+      this.world,
+      human
+    );
   }
 
-  // ------------------------------------------------
-  // Interface snapshot
-  // ------------------------------------------------
+  // ========================================
+  // ROUND TIMER
+  // ========================================
 
-  getSnapshot() {
+  getTimeRemaining() {
+    if (
+      this.state === GAME_STATES.MENU
+    ) {
+      return TIMING.finalCollapse;
+    }
 
-    const human = this.getHumanPlayer();
+    return Math.max(
+      0,
+      TIMING.finalCollapse -
+      this.roundElapsed
+    );
+  }
 
-    const effectiveState =
-      this.state === GAME_STATES.PAUSED
-        ? this.previousState
-        : this.state;
-
-    const suddenDeath =
-      effectiveState === GAME_STATES.SUDDEN_DEATH;
-
-    const timeRemaining = suddenDeath
-      ? Math.max(
-          0,
-          M.suddenDeathDuration -
-          this.suddenDeathElapsed
-        )
-      : Math.max(
-          0,
-          M.roundDuration -
-          this.roundElapsed
-        );
-
-    const movementDuration =
-      P.impulseCooldown *
-      (human?.cooldownMultiplier ?? 1);
-
-    const movementCharge = human
-      ? clamp(
-          1 -
-          human.impulseCooldown /
-          Math.max(movementDuration, 0.001),
-          0,
-          1
-        )
-      : 0;
+  getContractionStatus() {
+    const arena =
+      this.world?.arena;
 
     return {
+      active:
+        Boolean(arena?.contracting),
 
+      warning:
+        Boolean(
+          arena?.contractionWarning
+        ),
+
+      phase:
+        arena?.contractionPhase ??
+        "normal",
+
+      scale: this.arenaScale,
+
+      nextPhaseIn: Math.max(
+        0,
+
+        (
+          this.roundElapsed <
+            TIMING.contractionStart
+
+            ? TIMING.contractionStart
+
+            : this.roundElapsed <
+                TIMING.acceleratedContraction
+
+              ? TIMING.acceleratedContraction
+
+              : this.roundElapsed <
+                  TIMING.finalContraction
+
+                ? TIMING.finalContraction
+
+                : TIMING.finalCollapse
+        ) - this.roundElapsed
+      )
+    };
+  }
+
+  // ========================================
+  // INTERFACE SNAPSHOT
+  // ========================================
+
+  getSnapshot() {
+    const human =
+      this.getHumanPlayer();
+
+    const players =
+      this.world?.players ?? [];
+
+    const humanStatus = human
+      ? {
+          id: human.id,
+
+          alive: human.alive,
+
+          ammo: human.ammo,
+
+          maxAmmo:
+            CONFIG.projectile.maxAmmo,
+
+          instability:
+            Math.round(
+              human.instability ?? 0
+            ),
+
+          fireReady:
+            human.alive &&
+            human.ammo > 0 &&
+            human.fireCooldown <= 0,
+
+          fireCooldown:
+            human.fireCooldown ?? 0,
+
+          ammoRecharge:
+            human.ammoRecharge ?? 0,
+
+          movementCharge: 1,
+
+          movementReady:
+            human.alive,
+
+          facingAngle:
+            human.facingAngle ?? 0,
+
+          speed:
+            Math.hypot(
+              human.vx ?? 0,
+              human.vy ?? 0
+            ),
+
+          powerup:
+            getPowerupStatus(human)
+        }
+      : null;
+
+    return {
       state: this.state,
 
-      previousState: this.previousState,
+      previousState:
+        this.previousState,
 
       practice: this.practice,
 
-      round: this.roundNumber,
+      round: this.round,
 
-      totalRounds: this.totalRounds,
+      totalRounds:
+        this.totalRounds,
 
-      arena: this.world?.arena.name ?? "",
+      arena:
+        this.world?.arena?.name ??
+        "",
 
-      arenaScale: this.arenaScale,
+      arenaId:
+        this.world?.arena?.id ??
+        null,
 
-      roundElapsed: this.roundElapsed,
+      arenaScale:
+        this.arenaScale,
 
-      timeRemaining,
+      roundElapsed:
+        this.roundElapsed,
 
-      suddenDeath,
+      timeRemaining:
+        this.getTimeRemaining(),
 
-      countdown: Math.ceil(
-        this.countdownRemaining
-      ),
+      suddenDeath:
+        this.state ===
+        GAME_STATES.SUDDEN_DEATH,
 
-      aliveCount: this.world
-        ? getSurvivors(this.world).length
-        : 0,
+      contraction:
+        this.getContractionStatus(),
 
-      players: this.world?.players.map(
-        player => ({
-          id: player.id,
-          name: player.name,
-          color: player.color,
-          human: player.human,
-          alive: player.alive,
-          score:
-            this.scores.get(player.id) ?? 0,
-          placement: player.placement
-        })
-      ) ?? [],
+      countdown:
+        this.countdown,
 
-      human: human ? {
-        id: human.id,
-        alive: human.alive,
-        ammo: human.ammo,
-        maxAmmo: B.maxAmmo,
-        movementCharge,
+      aliveCount:
+        players.filter(
+          player => player.alive
+        ).length,
 
-        movementReady:
-          human.alive &&
-          human.impulseCooldown <= 0,
+      players: players.map(player => ({
+        id: player.id,
 
-        fireReady:
-          human.alive &&
-          human.fireCooldown <= 0 &&
-          human.ammo > 0,
+        name: player.name,
+        color: player.color,
+        human: player.human,
 
-        powerup: getPowerupStatus(human)
+        alive: player.alive,
 
-      } : null,
+        score:
+          this.scores.get(player.id) ?? 0,
 
-      mode: this.controls.mode,
+        wins:
+          this.wins.get(player.id) ?? 0,
+
+        instability:
+          Math.round(
+            player.instability ?? 0
+          ),
+
+        placement:
+          player.placement ?? null
+      })),
+
+      human: humanStatus,
+
+      mode: "move",
 
       powerupWarning:
         this.powerups.getWarning(),
 
-      standings: this.getStandings(),
+      standings:
+        this.getStandings(),
 
-      lastRoundResult: this.lastRoundResult,
+      lastRoundResult:
+        this.lastRoundResult,
 
-      lastMatchResult: this.lastMatchResult,
+      lastMatchResult:
+        this.lastMatchResult,
 
-      settings: { ...this.settings },
+      settings: {
+        ...this.settings
+      },
 
       fps: this.fps
     };
   }
 
-  // ------------------------------------------------
-  // Fixed simulation update
-  // ------------------------------------------------
+  // ========================================
+  // ROUND ANNOUNCEMENTS
+  // ========================================
+
+  getRoundAnnouncement() {
+    if (
+      this.state !== GAME_STATES.ROUND_END ||
+      !this.lastRoundResult
+    ) {
+      return null;
+    }
+
+    const result =
+      this.lastRoundResult;
+
+    const human =
+      result.placements.find(
+        player => player.human
+      );
+
+    let title;
+
+    if (result.draw) {
+      title = "ROUND DRAW";
+    } else if (
+      result.winners[0]?.human
+    ) {
+      title = "ROUND WON";
+    } else {
+      title =
+        `${result.winners[0]?.name ?? "OPPONENT"} WINS`;
+    }
+
+    let subtitle = "";
+
+    if (human) {
+      subtitle =
+        `${formatPlacement(human.placement)} PLACE` +
+        `  ·  +${human.points} PTS`;
+    }
+
+    return {
+      title,
+      subtitle
+    };
+  }
+
+  // ========================================
+  // RENDERING
+  // ========================================
+
+  render() {
+    if (!this.world) return;
+
+    this.renderer.render(
+      this.world,
+      {
+        fps: this.fps,
+
+        dropWarning:
+          this.powerups.getWarning(),
+
+        countdown:
+          this.state === GAME_STATES.COUNTDOWN
+            ? this.countdown
+            : null,
+
+        announcement:
+          this.getRoundAnnouncement()
+      }
+    );
+  }
+
+  // ========================================
+  // FIXED TIMESTEP SIMULATION
+  // ========================================
 
   update(dt) {
-
     switch (this.state) {
 
       case GAME_STATES.COUNTDOWN:
-
         this.updateCountdown(dt);
         break;
 
       case GAME_STATES.PLAYING:
-      case GAME_STATES.SUDDEN_DEATH:
 
+      case GAME_STATES.SUDDEN_DEATH:
         this.updateCombat(dt);
         break;
 
       case GAME_STATES.ROUND_END:
-
         this.updateRoundEnd(dt);
+        break;
+
+      default:
         break;
     }
   }
 
-  // ------------------------------------------------
-  // Render current game state
-  // ------------------------------------------------
-
-  render() {
-
-    const options = {
-      fps: this.fps,
-      trajectory: null,
-      dropWarning: this.powerups.getWarning(),
-      countdown: null,
-      announcement: null
-    };
-
-    const human = this.getHumanPlayer();
-
-    if (this.isCombatActive()) {
-
-      options.trajectory =
-        this.controls.getTrajectory(human);
-    }
-
-    const effectiveState =
-      this.state === GAME_STATES.PAUSED
-        ? this.previousState
-        : this.state;
-
-    if (
-      effectiveState === GAME_STATES.COUNTDOWN
-    ) {
-
-      options.countdown = Math.max(
-        1,
-        Math.ceil(this.countdownRemaining)
-      );
-    }
-
-    if (
-      effectiveState === GAME_STATES.ROUND_END &&
-      this.lastRoundResult
-    ) {
-
-      const winners =
-        this.lastRoundResult.winners;
-
-      const humanWon = winners.some(
-        winner => winner.human
-      );
-
-      const title = winners.length > 1
-        ? "ROUND DRAW"
-        : humanWon
-          ? "ROUND WON"
-          : `${winners[0]?.name ?? ""} WINS`;
-
-      options.announcement = {
-
-        title,
-
-        subtitle:
-          this.roundNumber >= this.totalRounds
-            ? "MATCH COMPLETE"
-            : "NEXT ROUND IN " +
-              Math.ceil(this.roundEndRemaining)
-      };
-    }
-
-    this.renderer.render(
-      this.world,
-      options
-    );
-  }
-
-  // ------------------------------------------------
-  // Animation loop
-  // ------------------------------------------------
-
-  startLoop() {
-
-    if (
-      this.running ||
-      this.destroyed
-    ) {
-      return;
-    }
-
-    this.running = true;
-    this.lastFrameTime = null;
-
-    this.frameRequest =
-      requestAnimationFrame(this.frameHandler);
-  }
-
-  stopLoop() {
-
-    this.running = false;
-
-    if (this.frameRequest !== null) {
-
-      cancelAnimationFrame(this.frameRequest);
-
-      this.frameRequest = null;
-    }
-
-    this.lastFrameTime = null;
-    this.accumulator = 0;
-  }
+  // ========================================
+  // MAIN ANIMATION LOOP
+  // ========================================
 
   frame(timestamp) {
-
     if (
       !this.running ||
       this.destroyed
@@ -1370,14 +1781,17 @@ export class RicochetGame {
     }
 
     try {
-
       if (this.lastFrameTime === null) {
         this.lastFrameTime = timestamp;
       }
 
       const rawDelta = Math.max(
         0,
-        (timestamp - this.lastFrameTime) / 1000
+
+        (
+          timestamp -
+          this.lastFrameTime
+        ) / 1000
       );
 
       this.lastFrameTime = timestamp;
@@ -1387,147 +1801,239 @@ export class RicochetGame {
         S.maxFrameDelta
       );
 
-      if (rawDelta > 0) {
+      if (
+        rawDelta > 0 &&
+        rawDelta < 0.5
+      ) {
+        const currentFPS =
+          1 / rawDelta;
 
         this.fps =
-          this.fps * 0.9 +
-          (1 / rawDelta) * 0.1;
+          this.fps * 0.92 +
+          currentFPS * 0.08;
       }
 
-      const simulationActive = [
-        GAME_STATES.COUNTDOWN,
-        GAME_STATES.PLAYING,
-        GAME_STATES.SUDDEN_DEATH,
-        GAME_STATES.ROUND_END
-      ].includes(this.state);
+      const simulationActive =
+        this.isCombatActive() ||
+        this.state === GAME_STATES.COUNTDOWN ||
+        this.state === GAME_STATES.ROUND_END;
 
       if (simulationActive) {
-
         this.accumulator += delta;
 
         let steps = 0;
 
         while (
-          this.accumulator >= S.fixedTimeStep &&
+          this.accumulator >=
+            S.fixedTimeStep &&
           steps < S.maxSubSteps
         ) {
+          this.update(
+            S.fixedTimeStep
+          );
 
-          this.accumulator -= S.fixedTimeStep;
-
-          this.update(S.fixedTimeStep);
+          this.accumulator -=
+            S.fixedTimeStep;
 
           steps++;
+
+          if (
+            this.state === GAME_STATES.PAUSED ||
+            this.state === GAME_STATES.MENU ||
+            this.state === GAME_STATES.MATCH_END
+          ) {
+            this.accumulator = 0;
+
+            break;
+          }
         }
 
-        if (steps >= S.maxSubSteps) {
-          this.accumulator = 0;
+        if (
+          steps >= S.maxSubSteps
+        ) {
+          this.accumulator = Math.min(
+            this.accumulator,
+            S.fixedTimeStep
+          );
         }
-
-        this.renderer.updateEffects(delta);
-
       } else {
-
         this.accumulator = 0;
+      }
+
+      if (
+        this.state !== GAME_STATES.PAUSED
+      ) {
+        this.renderer.updateEffects(
+          delta
+        );
       }
 
       this.render();
 
-      this.callbacks.onUpdate(
-        this.getSnapshot()
-      );
+      // Limit interface updates to 30 Hz.
+      // Canvas rendering remains independent.
+
+      if (
+        timestamp -
+        this.lastUpdateTime >= 33
+      ) {
+        this.lastUpdateTime =
+          timestamp;
+
+        this.callbacks.onUpdate(
+          this.getSnapshot()
+        );
+      }
+
+      if (
+        this.running &&
+        !this.destroyed
+      ) {
+        this.animationFrame =
+          requestAnimationFrame(
+            this.frameHandler
+          );
+      }
 
     } catch (error) {
-
       this.stopLoop();
 
-      this.controls.setEnabled(false);
+      this.controls.setEnabled?.(
+        false
+      );
 
       console.error(
-        "Ricochet game loop error:",
+        "Ricochet game engine error:",
         error
       );
 
       this.callbacks.onError(error);
+    }
+  }
 
+  // ========================================
+  // LOOP CONTROL
+  // ========================================
+
+  startLoop() {
+    if (
+      this.running ||
+      this.destroyed
+    ) {
       return;
     }
 
-    if (
-      this.running &&
-      !this.destroyed
-    ) {
+    this.running = true;
 
-      this.frameRequest =
-        requestAnimationFrame(this.frameHandler);
-    }
+    this.accumulator = 0;
+    this.lastFrameTime = null;
+
+    this.animationFrame =
+      requestAnimationFrame(
+        this.frameHandler
+      );
   }
 
-  // ------------------------------------------------
-  // Diagnostics
-  // ------------------------------------------------
+  stopLoop() {
+    this.running = false;
+
+    if (
+      this.animationFrame !== null
+    ) {
+      cancelAnimationFrame(
+        this.animationFrame
+      );
+    }
+
+    this.animationFrame = null;
+
+    this.accumulator = 0;
+    this.lastFrameTime = null;
+  }
+
+  // ========================================
+  // DIAGNOSTICS
+  // ========================================
 
   getDebugState() {
-
     return {
+      snapshot:
+        this.getSnapshot(),
 
-      snapshot: this.getSnapshot(),
+      arena:
+        this.world?.arena,
 
-      ai: this.ai.getDebugState(),
+      originalArena:
+        this.originalArena,
 
-      powerups: this.powerups.getState(),
+      matchArenaSelection:
+        this.matchArenaSelection,
 
-      simulation: {
+      world:
+        this.world,
 
-        accumulator: this.accumulator,
+      ai:
+        this.ai.getDebugState(),
 
-        fixedTimeStep: S.fixedTimeStep,
+      powerups:
+        this.powerups.getState(),
 
-        running: this.running,
+      accumulator:
+        this.accumulator,
 
-        projectiles:
-          this.world?.projectiles.length ?? 0
-      }
+      running:
+        this.running,
+
+      fps:
+        this.fps
     };
   }
 
-  // ------------------------------------------------
-  // Complete resource cleanup
-  // ------------------------------------------------
+  // ========================================
+  // CLEANUP
+  // ========================================
 
   destroy() {
-
     if (this.destroyed) return;
 
     this.stopLoop();
 
-    this.destroyed = true;
+    this.resetInput();
 
     document.removeEventListener(
       "visibilitychange",
       this.visibilityHandler
     );
 
-    this.controls.destroy();
+    this.controls.destroy?.();
+
     this.renderer.destroy();
+
     this.ai.destroy();
+
     this.powerups.destroy();
 
     this.world = null;
+
     this.originalArena = null;
 
-    this.state = GAME_STATES.DESTROYED;
+    this.matchArenaTemplate = null;
+
+    this.state =
+      GAME_STATES.DESTROYED;
+
+    this.destroyed = true;
   }
 }
 
-// --------------------------------------------------
-// Factory
-// --------------------------------------------------
+// ==========================================
+// FACTORY
+// ==========================================
 
 export function createGame(
   canvas,
   options = {}
 ) {
-
   return new RicochetGame(
     canvas,
     options
