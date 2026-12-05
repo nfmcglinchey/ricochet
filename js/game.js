@@ -1,10 +1,10 @@
 /**
  * RICOCHET
  * Central Game Coordinator
- * Version: 0.0.1
+ * Version: 0.0.2
  *
- * Match lifecycle, fixed-timestep simulation,
- * scoring, sudden death and module coordination.
+ * Match lifecycle, consistent match arenas,
+ * scoring and fixed-timestep simulation.
  */
 
 import { CONFIG } from "./config.js";
@@ -54,7 +54,6 @@ const B = CONFIG.projectile;
 // --------------------------------------------------
 
 export const GAME_STATES = Object.freeze({
-
   MENU: "menu",
   COUNTDOWN: "countdown",
   PLAYING: "playing",
@@ -63,7 +62,6 @@ export const GAME_STATES = Object.freeze({
   PAUSED: "paused",
   MATCH_END: "matchEnd",
   DESTROYED: "destroyed"
-
 });
 
 // --------------------------------------------------
@@ -81,40 +79,33 @@ export class RicochetGame {
 
     this.settings = {
       ...CONFIG.settings,
-
-      difficulty:
-        CONFIG.ai.defaultDifficulty,
-
+      difficulty: CONFIG.ai.defaultDifficulty,
       ...options.settings
     };
 
     this.callbacks = {
-
       onStateChange:
         options.onStateChange ?? (() => {}),
-
       onUpdate:
         options.onUpdate ?? (() => {}),
-
       onEvent:
         options.onEvent ?? (() => {}),
-
       onRoundEnd:
         options.onRoundEnd ?? (() => {}),
-
       onMatchEnd:
         options.onMatchEnd ?? (() => {}),
-
       onModeChange:
         options.onModeChange ?? (() => {}),
-
       onError:
         options.onError ?? (() => {})
-
     };
 
     this.world = null;
     this.originalArena = null;
+
+    // Arena selection is now match-level.
+    this.matchArenaSelection = null;
+    this.lastArenaSelection = null;
 
     this.roundNumber = 0;
     this.totalRounds = M.rounds;
@@ -126,7 +117,6 @@ export class RicochetGame {
     this.arenaScale = 1;
 
     this.roundEndRemaining = 0;
-
     this.roundResults = [];
 
     this.practice = false;
@@ -139,7 +129,6 @@ export class RicochetGame {
 
     this.accumulator = 0;
     this.lastFrameTime = null;
-
     this.frameRequest = null;
 
     this.running = false;
@@ -147,8 +136,7 @@ export class RicochetGame {
 
     this.fps = 60;
 
-    this.renderer =
-      createRenderer(canvas);
+    this.renderer = createRenderer(canvas);
 
     this.renderer.setReducedMotion(
       this.settings.reducedMotion
@@ -157,14 +145,11 @@ export class RicochetGame {
     this.controls = createControls(
       canvas,
       {
-
         getViewport:
           () => this.renderer.getViewport(),
 
         onModeChange:
-          mode =>
-            this.callbacks.onModeChange(mode)
-
+          mode => this.callbacks.onModeChange(mode)
       }
     );
 
@@ -179,8 +164,7 @@ export class RicochetGame {
       this.settings.difficulty
     );
 
-    this.powerups =
-      createPowerupManager();
+    this.powerups = createPowerupManager();
 
     this.frameHandler =
       timestamp => this.frame(timestamp);
@@ -202,7 +186,6 @@ export class RicochetGame {
     );
 
     this.createMenuWorld();
-
     this.startLoop();
   }
 
@@ -221,9 +204,7 @@ export class RicochetGame {
     this.state = nextState;
 
     const active =
-
       nextState === GAME_STATES.PLAYING ||
-
       nextState === GAME_STATES.SUDDEN_DEATH;
 
     this.controls.setEnabled(active);
@@ -238,11 +219,8 @@ export class RicochetGame {
   isCombatActive() {
 
     return (
-
       this.state === GAME_STATES.PLAYING ||
-
       this.state === GAME_STATES.SUDDEN_DEATH
-
     );
   }
 
@@ -254,22 +232,59 @@ export class RicochetGame {
   }
 
   // ------------------------------------------------
+  // Match-level arena selection
+  // ------------------------------------------------
+
+  selectMatchArena() {
+
+    const count = Math.max(
+      1,
+      M.arenaRotation.length
+    );
+
+    const choices = Array.from(
+      { length: count },
+      (_, index) => index + 1
+    );
+
+    // Avoid repeating the previous arena
+    // when alternatives are available.
+
+    const available = choices.filter(
+      selection =>
+        selection !== this.lastArenaSelection
+    );
+
+    const pool = available.length
+      ? available
+      : choices;
+
+    const selection = pool[
+      Math.floor(Math.random() * pool.length)
+    ];
+
+    this.matchArenaSelection = selection;
+    this.lastArenaSelection = selection;
+
+    return selection;
+  }
+
+  // ------------------------------------------------
   // Menu background
   // ------------------------------------------------
 
   createMenuWorld() {
 
-    const arena = getArenaForRound(1);
+    const arena = getArenaForRound(
+      this.lastArenaSelection ?? 1
+    );
 
     const players = CONFIG.players.map(
       (identity, index) => {
 
         const player = createPlayer(
-
           identity,
-
           getSpawnPoint(arena, index)
-
         );
 
         player.protection = 0;
@@ -278,8 +293,10 @@ export class RicochetGame {
       }
     );
 
-    this.world =
-      createPhysicsWorld(arena, players);
+    this.world = createPhysicsWorld(
+      arena,
+      players
+    );
 
     this.originalArena = arena;
   }
@@ -292,15 +309,23 @@ export class RicochetGame {
 
     if (this.destroyed) return false;
 
-    this.practice =
-      Boolean(options.practice);
+    this.practice = Boolean(options.practice);
 
     this.totalRounds = this.practice
       ? 1
       : M.rounds;
 
-    this.roundNumber = 0;
+    // Select the arena once per competition.
+    // Restarting a match preserves its arena.
 
+    if (
+      !options.keepArena ||
+      this.matchArenaSelection === null
+    ) {
+      this.selectMatchArena();
+    }
+
+    this.roundNumber = 0;
     this.roundResults = [];
 
     this.lastRoundResult = null;
@@ -344,7 +369,8 @@ export class RicochetGame {
   restartMatch() {
 
     return this.startMatch({
-      practice: this.practice
+      practice: this.practice,
+      keepArena: true
     });
   }
 
@@ -359,7 +385,6 @@ export class RicochetGame {
     ) {
 
       this.finishMatch();
-
       return;
     }
 
@@ -367,31 +392,30 @@ export class RicochetGame {
 
     this.roundElapsed = 0;
     this.suddenDeathElapsed = 0;
-
     this.arenaScale = 1;
 
     this.countdownRemaining =
       M.countdownDuration;
 
     this.roundEndRemaining = 0;
-
     this.lastRoundResult = null;
 
-    this.originalArena =
-      getArenaForRound(this.roundNumber);
+    // Every round uses a fresh copy of the
+    // same arena selected for this match.
+
+    this.originalArena = getArenaForRound(
+      this.matchArenaSelection ?? 1
+    );
 
     const players = CONFIG.players.map(
       (identity, index) => {
 
         const player = createPlayer(
-
           identity,
-
           getSpawnPoint(
             this.originalArena,
             index
           )
-
         );
 
         player.score =
@@ -423,13 +447,9 @@ export class RicochetGame {
     );
 
     this.callbacks.onEvent({
-
       type: "roundStarted",
-
       round: this.roundNumber,
-
       arena: this.world.arena.name
-
     });
   }
 
@@ -440,11 +460,8 @@ export class RicochetGame {
   updateCountdown(dt) {
 
     this.countdownRemaining = Math.max(
-
       0,
-
       this.countdownRemaining - dt
-
     );
 
     if (this.countdownRemaining <= 0) {
@@ -454,11 +471,8 @@ export class RicochetGame {
       );
 
       this.callbacks.onEvent({
-
         type: "combatStarted",
-
         round: this.roundNumber
-
       });
     }
   }
@@ -476,11 +490,8 @@ export class RicochetGame {
     );
 
     this.callbacks.onEvent({
-
       type: "suddenDeath",
-
       round: this.roundNumber
-
     });
   }
 
@@ -489,35 +500,25 @@ export class RicochetGame {
     this.suddenDeathElapsed += dt;
 
     const progress = clamp(
-
       this.suddenDeathElapsed /
-
         Math.max(
           M.suddenDeathDuration,
           0.001
         ),
-
       0,
       1
-
     );
 
     this.arenaScale =
-
       1 -
-
       (1 - M.suddenDeathMinimumScale) *
-
       progress;
 
     if (this.originalArena.shrinkable) {
 
       this.world.arena = scaleArena(
-
         this.originalArena,
-
         this.arenaScale
-
       );
     }
   }
@@ -533,35 +534,24 @@ export class RicochetGame {
     this.roundElapsed += dt;
 
     if (
-      this.state ===
-      GAME_STATES.SUDDEN_DEATH
+      this.state === GAME_STATES.SUDDEN_DEATH
     ) {
-
       this.updateSuddenDeath(dt);
     }
 
     const human = this.getHumanPlayer();
 
     processInputActions(
-
       this.controls,
-
       this.world,
-
       human,
-
       activatePowerup
-
     );
 
     this.ai.update(
-
       this.world,
-
       dt,
-
       activatePowerup
-
     );
 
     this.powerups.update(
@@ -581,16 +571,12 @@ export class RicochetGame {
 
     if (survivors.length <= 1) {
 
-      this.finishRound(
-        "elimination"
-      );
-
+      this.finishRound("elimination");
       return;
     }
 
     if (
       this.state === GAME_STATES.PLAYING &&
-
       this.roundElapsed >= M.roundDuration
     ) {
 
@@ -600,27 +586,19 @@ export class RicochetGame {
 
       } else {
 
-        this.finishRound(
-          "timeLimit"
-        );
+        this.finishRound("timeLimit");
       }
 
       return;
     }
 
     if (
-
-      this.state ===
-        GAME_STATES.SUDDEN_DEATH &&
-
+      this.state === GAME_STATES.SUDDEN_DEATH &&
       this.suddenDeathElapsed >=
         M.suddenDeathDuration
-
     ) {
 
-      this.finishRound(
-        "timeLimit"
-      );
+      this.finishRound("timeLimit");
     }
   }
 
@@ -632,8 +610,7 @@ export class RicochetGame {
 
     if (!this.world) return;
 
-    const events =
-      drainEvents(this.world);
+    const events = drainEvents(this.world);
 
     if (!events.length) return;
 
@@ -654,54 +631,36 @@ export class RicochetGame {
     const survivors =
       getSurvivors(this.world);
 
-    // At the time limit, players with the
-    // greatest edge clearance rank highest.
-
     survivors.sort((a, b) => {
 
       const safetyA = distanceToEdge(
-
         this.world.arena,
         a.x,
         a.y
-
       );
 
       const safetyB = distanceToEdge(
-
         this.world.arena,
         b.x,
         b.y
-
       );
 
       return (
-
         safetyB - safetyA ||
-
         a.id - b.id
-
       );
     });
 
     const eliminated = this.world.players
-
       .filter(player => !player.alive)
-
       .sort((a, b) =>
-
         (b.eliminationTime ?? 0) -
-
         (a.eliminationTime ?? 0)
-
       );
 
     const ordered = [
-
       ...survivors,
-
       ...eliminated
-
     ];
 
     const results = [];
@@ -715,32 +674,19 @@ export class RicochetGame {
 
       let placement = i + 1;
 
-      // Players eliminated in the same
-      // physics step receive equal placement.
-
       if (
-
         previous &&
-
         !previous.alive &&
-
         !player.alive &&
-
         Math.abs(
-
           previous.eliminationTime -
-
           player.eliminationTime
-
         ) < 0.000001
-
       ) {
-
         placement = previousPlacement;
       }
 
       const points =
-
         M.pointsByPlacement[
           placement - 1
         ] ?? 0;
@@ -748,24 +694,14 @@ export class RicochetGame {
       player.placement = placement;
 
       results.push({
-
         id: player.id,
-
         name: player.name,
-
         color: player.color,
-
         human: player.human,
-
         placement,
-
         points,
-
         alive: player.alive,
-
-        eliminatedBy:
-          player.eliminatedBy
-
+        eliminatedBy: player.eliminatedBy
       });
 
       previous = player;
@@ -791,9 +727,7 @@ export class RicochetGame {
     for (const result of placements) {
 
       const score =
-
         (this.scores.get(result.id) ?? 0) +
-
         result.points;
 
       this.scores.set(
@@ -804,22 +738,16 @@ export class RicochetGame {
       if (result.placement === 1) {
 
         this.roundWins.set(
-
           result.id,
-
           (this.roundWins.get(result.id) ?? 0) + 1
-
         );
       }
 
       const player = this.world.players.find(
-
         item => item.id === result.id
-
       );
 
       if (player) {
-
         player.score = score;
       }
 
@@ -827,34 +755,23 @@ export class RicochetGame {
     }
 
     const winners = placements.filter(
-
       result => result.placement === 1
-
     );
 
     const result = {
-
       round: this.roundNumber,
-
       arena: this.world.arena.name,
-
       reason,
-
       duration: this.roundElapsed,
-
       placements,
-
       winners
-
     };
 
     this.roundResults.push(result);
 
     this.lastRoundResult = result;
 
-    this.powerups.endRound(
-      this.world
-    );
+    this.powerups.endRound(this.world);
 
     this.dispatchPhysicsEvents();
 
@@ -867,15 +784,10 @@ export class RicochetGame {
     this.callbacks.onRoundEnd(result);
 
     this.callbacks.onEvent({
-
       type: "roundEnded",
-
       round: this.roundNumber,
-
       winners,
-
       reason
-
     });
   }
 
@@ -886,20 +798,13 @@ export class RicochetGame {
   updateRoundEnd(dt) {
 
     this.roundEndRemaining = Math.max(
-
       0,
-
       this.roundEndRemaining - dt
-
     );
-
-    // Complete existing fall animations
-    // without advancing combat.
 
     for (const player of this.world.players) {
 
       if (!player.alive) {
-
         player.fallTime += dt;
       }
     }
@@ -928,32 +833,21 @@ export class RicochetGame {
 
     const standings = CONFIG.players.map(
       identity => ({
-
         id: identity.id,
-
         name: identity.name,
-
         color: identity.color,
-
         human: identity.human,
-
         score:
           this.scores.get(identity.id) ?? 0,
-
         wins:
           this.roundWins.get(identity.id) ?? 0
-
       })
     );
 
     standings.sort((a, b) =>
-
       b.score - a.score ||
-
       b.wins - a.wins ||
-
       a.id - b.id
-
     );
 
     let previous = null;
@@ -966,15 +860,10 @@ export class RicochetGame {
       player.rank = i + 1;
 
       if (
-
         previous &&
-
         player.score === previous.score &&
-
         player.wins === previous.wins
-
       ) {
-
         player.rank = previousRank;
       }
 
@@ -997,42 +886,26 @@ export class RicochetGame {
       return;
     }
 
-    const standings =
-      this.getStandings();
+    const standings = this.getStandings();
 
     const winners = standings.filter(
-
       player => player.rank === 1
-
     );
 
     const human = standings.find(
-
       player => player.human
-
     );
 
     const result = {
-
       practice: this.practice,
-
       rounds: this.roundNumber,
-
       standings,
-
       winners,
-
       humanRank: human?.rank ?? null,
-
       humanWon: Boolean(
-
         human && human.rank === 1
-
       ),
-
-      roundResults:
-        [...this.roundResults]
-
+      roundResults: [...this.roundResults]
     };
 
     this.lastMatchResult = result;
@@ -1044,13 +917,9 @@ export class RicochetGame {
     this.callbacks.onMatchEnd(result);
 
     this.callbacks.onEvent({
-
       type: "matchEnded",
-
       winners,
-
       humanWon: result.humanWon
-
     });
   }
 
@@ -1061,15 +930,10 @@ export class RicochetGame {
   pause() {
 
     const allowed = [
-
       GAME_STATES.COUNTDOWN,
-
       GAME_STATES.PLAYING,
-
       GAME_STATES.SUDDEN_DEATH,
-
       GAME_STATES.ROUND_END
-
     ];
 
     if (!allowed.includes(this.state)) {
@@ -1099,8 +963,7 @@ export class RicochetGame {
       return false;
     }
 
-    const nextState =
-      this.previousState;
+    const nextState = this.previousState;
 
     this.previousState = null;
 
@@ -1115,9 +978,7 @@ export class RicochetGame {
   togglePause() {
 
     return this.state === GAME_STATES.PAUSED
-
       ? this.resume()
-
       : this.pause();
   }
 
@@ -1130,10 +991,7 @@ export class RicochetGame {
     this.controls.reset();
 
     if (this.world) {
-
-      this.powerups.endRound(
-        this.world
-      );
+      this.powerups.endRound(this.world);
     }
 
     this.renderer.clearEffects();
@@ -1142,9 +1000,12 @@ export class RicochetGame {
 
     this.roundNumber = 0;
     this.roundElapsed = 0;
+    this.countdownRemaining = 0;
 
     this.suddenDeathElapsed = 0;
     this.arenaScale = 1;
+
+    this.matchArenaSelection = null;
 
     this.scores.clear();
     this.roundWins.clear();
@@ -1173,13 +1034,10 @@ export class RicochetGame {
   updateSettings(settings = {}) {
 
     if (
-
       settings.difficulty &&
-
       CONFIG.ai.difficulties[
         settings.difficulty
       ]
-
     ) {
 
       this.settings.difficulty =
@@ -1191,23 +1049,17 @@ export class RicochetGame {
     }
 
     const booleanSettings = [
-
       "soundEnabled",
-
       "hapticsEnabled",
-
       "trajectoryEnabled",
-
       "reducedMotion"
-
     ];
 
     for (const key of booleanSettings) {
 
       if (typeof settings[key] === "boolean") {
 
-        this.settings[key] =
-          settings[key];
+        this.settings[key] = settings[key];
       }
     }
 
@@ -1216,12 +1068,9 @@ export class RicochetGame {
     ) {
 
       this.settings.masterVolume = clamp(
-
         settings.masterVolume,
-
         0,
         1
-
       );
     }
 
@@ -1261,68 +1110,40 @@ export class RicochetGame {
 
   getSnapshot() {
 
-    const human =
-      this.getHumanPlayer();
+    const human = this.getHumanPlayer();
 
     const effectiveState =
-
       this.state === GAME_STATES.PAUSED
-
         ? this.previousState
-
         : this.state;
 
     const suddenDeath =
-
-      effectiveState ===
-        GAME_STATES.SUDDEN_DEATH;
+      effectiveState === GAME_STATES.SUDDEN_DEATH;
 
     const timeRemaining = suddenDeath
-
       ? Math.max(
-
           0,
-
           M.suddenDeathDuration -
-
           this.suddenDeathElapsed
-
         )
-
       : Math.max(
-
           0,
-
           M.roundDuration -
-
           this.roundElapsed
-
         );
 
     const movementDuration =
-
       P.impulseCooldown *
-
       (human?.cooldownMultiplier ?? 1);
 
     const movementCharge = human
-
       ? clamp(
-
           1 -
-
           human.impulseCooldown /
-
-          Math.max(
-            movementDuration,
-            0.001
-          ),
-
+          Math.max(movementDuration, 0.001),
           0,
           1
-
         )
-
       : 0;
 
     return {
@@ -1337,8 +1158,7 @@ export class RicochetGame {
 
       totalRounds: this.totalRounds,
 
-      arena:
-        this.world?.arena.name ?? "",
+      arena: this.world?.arena.name ?? "",
 
       arenaScale: this.arenaScale,
 
@@ -1352,65 +1172,40 @@ export class RicochetGame {
         this.countdownRemaining
       ),
 
-      aliveCount:
+      aliveCount: this.world
+        ? getSurvivors(this.world).length
+        : 0,
 
-        this.world
-
-          ? getSurvivors(this.world).length
-
-          : 0,
-
-      players:
-
-        this.world?.players.map(
-          player => ({
-
-            id: player.id,
-
-            name: player.name,
-
-            color: player.color,
-
-            human: player.human,
-
-            alive: player.alive,
-
-            score:
-              this.scores.get(player.id) ?? 0,
-
-            placement: player.placement
-
-          })
-        ) ?? [],
+      players: this.world?.players.map(
+        player => ({
+          id: player.id,
+          name: player.name,
+          color: player.color,
+          human: player.human,
+          alive: player.alive,
+          score:
+            this.scores.get(player.id) ?? 0,
+          placement: player.placement
+        })
+      ) ?? [],
 
       human: human ? {
-
         id: human.id,
-
         alive: human.alive,
-
         ammo: human.ammo,
-
         maxAmmo: B.maxAmmo,
-
         movementCharge,
 
         movementReady:
-
           human.alive &&
-
           human.impulseCooldown <= 0,
 
         fireReady:
-
           human.alive &&
-
           human.fireCooldown <= 0 &&
-
           human.ammo > 0,
 
-        powerup:
-          getPowerupStatus(human)
+        powerup: getPowerupStatus(human)
 
       } : null,
 
@@ -1419,20 +1214,15 @@ export class RicochetGame {
       powerupWarning:
         this.powerups.getWarning(),
 
-      standings:
-        this.getStandings(),
+      standings: this.getStandings(),
 
-      lastRoundResult:
-        this.lastRoundResult,
+      lastRoundResult: this.lastRoundResult,
 
-      lastMatchResult:
-        this.lastMatchResult,
+      lastMatchResult: this.lastMatchResult,
 
-      settings:
-        { ...this.settings },
+      settings: { ...this.settings },
 
       fps: this.fps
-
     };
   }
 
@@ -1447,21 +1237,17 @@ export class RicochetGame {
       case GAME_STATES.COUNTDOWN:
 
         this.updateCountdown(dt);
-
         break;
 
       case GAME_STATES.PLAYING:
-
       case GAME_STATES.SUDDEN_DEATH:
 
         this.updateCombat(dt);
-
         break;
 
       case GAME_STATES.ROUND_END:
 
         this.updateRoundEnd(dt);
-
         break;
     }
   }
@@ -1473,22 +1259,14 @@ export class RicochetGame {
   render() {
 
     const options = {
-
       fps: this.fps,
-
       trajectory: null,
-
-      dropWarning:
-        this.powerups.getWarning(),
-
+      dropWarning: this.powerups.getWarning(),
       countdown: null,
-
       announcement: null
-
     };
 
-    const human =
-      this.getHumanPlayer();
+    const human = this.getHumanPlayer();
 
     if (this.isCombatActive()) {
 
@@ -1497,55 +1275,36 @@ export class RicochetGame {
     }
 
     const effectiveState =
-
       this.state === GAME_STATES.PAUSED
-
         ? this.previousState
-
         : this.state;
 
     if (
-      effectiveState ===
-        GAME_STATES.COUNTDOWN
+      effectiveState === GAME_STATES.COUNTDOWN
     ) {
 
       options.countdown = Math.max(
-
         1,
-
-        Math.ceil(
-          this.countdownRemaining
-        )
-
+        Math.ceil(this.countdownRemaining)
       );
     }
 
     if (
-
-      effectiveState ===
-        GAME_STATES.ROUND_END &&
-
+      effectiveState === GAME_STATES.ROUND_END &&
       this.lastRoundResult
-
     ) {
 
       const winners =
         this.lastRoundResult.winners;
 
       const humanWon = winners.some(
-
         winner => winner.human
-
       );
 
       const title = winners.length > 1
-
         ? "ROUND DRAW"
-
         : humanWon
-
           ? "ROUND WON"
-
           : `${winners[0]?.name ?? ""} WINS`;
 
       options.announcement = {
@@ -1553,26 +1312,16 @@ export class RicochetGame {
         title,
 
         subtitle:
-
           this.roundNumber >= this.totalRounds
-
             ? "MATCH COMPLETE"
-
             : "NEXT ROUND IN " +
-
-              Math.ceil(
-                this.roundEndRemaining
-              )
-
+              Math.ceil(this.roundEndRemaining)
       };
     }
 
     this.renderer.render(
-
       this.world,
-
       options
-
     );
   }
 
@@ -1590,13 +1339,10 @@ export class RicochetGame {
     }
 
     this.running = true;
-
     this.lastFrameTime = null;
 
     this.frameRequest =
-      requestAnimationFrame(
-        this.frameHandler
-      );
+      requestAnimationFrame(this.frameHandler);
   }
 
   stopLoop() {
@@ -1605,9 +1351,7 @@ export class RicochetGame {
 
     if (this.frameRequest !== null) {
 
-      cancelAnimationFrame(
-        this.frameRequest
-      );
+      cancelAnimationFrame(this.frameRequest);
 
       this.frameRequest = null;
     }
@@ -1628,49 +1372,33 @@ export class RicochetGame {
     try {
 
       if (this.lastFrameTime === null) {
-
         this.lastFrameTime = timestamp;
       }
 
       const rawDelta = Math.max(
-
         0,
-
-        (timestamp - this.lastFrameTime) /
-
-          1000
-
+        (timestamp - this.lastFrameTime) / 1000
       );
 
       this.lastFrameTime = timestamp;
 
       const delta = Math.min(
-
         rawDelta,
-
         S.maxFrameDelta
-
       );
 
       if (rawDelta > 0) {
 
         this.fps =
-
           this.fps * 0.9 +
-
           (1 / rawDelta) * 0.1;
       }
 
       const simulationActive = [
-
         GAME_STATES.COUNTDOWN,
-
         GAME_STATES.PLAYING,
-
         GAME_STATES.SUDDEN_DEATH,
-
         GAME_STATES.ROUND_END
-
       ].includes(this.state);
 
       if (simulationActive) {
@@ -1680,34 +1408,22 @@ export class RicochetGame {
         let steps = 0;
 
         while (
-
-          this.accumulator >=
-            S.fixedTimeStep &&
-
+          this.accumulator >= S.fixedTimeStep &&
           steps < S.maxSubSteps
-
         ) {
 
-          this.accumulator -=
-            S.fixedTimeStep;
+          this.accumulator -= S.fixedTimeStep;
 
-          this.update(
-            S.fixedTimeStep
-          );
+          this.update(S.fixedTimeStep);
 
           steps++;
         }
 
-        // Prevent a backlog after a slow frame.
-
         if (steps >= S.maxSubSteps) {
-
           this.accumulator = 0;
         }
 
-        this.renderer.updateEffects(
-          delta
-        );
+        this.renderer.updateEffects(delta);
 
       } else {
 
@@ -1742,9 +1458,7 @@ export class RicochetGame {
     ) {
 
       this.frameRequest =
-        requestAnimationFrame(
-          this.frameHandler
-        );
+        requestAnimationFrame(this.frameHandler);
     }
   }
 
@@ -1756,30 +1470,22 @@ export class RicochetGame {
 
     return {
 
-      snapshot:
-        this.getSnapshot(),
+      snapshot: this.getSnapshot(),
 
-      ai:
-        this.ai.getDebugState(),
+      ai: this.ai.getDebugState(),
 
-      powerups:
-        this.powerups.getState(),
+      powerups: this.powerups.getState(),
 
       simulation: {
 
-        accumulator:
-          this.accumulator,
+        accumulator: this.accumulator,
 
-        fixedTimeStep:
-          S.fixedTimeStep,
+        fixedTimeStep: S.fixedTimeStep,
 
-        running:
-          this.running,
+        running: this.running,
 
         projectiles:
-
           this.world?.projectiles.length ?? 0
-
       }
     };
   }
@@ -1797,26 +1503,19 @@ export class RicochetGame {
     this.destroyed = true;
 
     document.removeEventListener(
-
       "visibilitychange",
-
       this.visibilityHandler
-
     );
 
     this.controls.destroy();
-
     this.renderer.destroy();
-
     this.ai.destroy();
-
     this.powerups.destroy();
 
     this.world = null;
     this.originalArena = null;
 
-    this.state =
-      GAME_STATES.DESTROYED;
+    this.state = GAME_STATES.DESTROYED;
   }
 }
 
