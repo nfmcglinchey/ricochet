@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="512"
+  height="512"
+  viewBox="0 0 512 512"
+  role="img"
+  aria-labelledby="title description"
+>
+  <title id="title">Ricochet</title>
+
+  <desc id="description">
+    A blue projectile rebounding between
+    geometric arena barriers.
+  </desc>
+
+  <!-- Application background -->
+
+  <rect
+    width="512"
+    height="512"
+    rx="96"
+    fill="#101318"
+  />
+
+  <!-- Arena surface -->
+
+  <path
+    d="
+      M 148 72
+      H 364
+      L 440 148
+      V 364
+      L 364 440
+      H 148
+      L 72 364
+      V 148
+      Z
+    "
+    fill="#29343e"
+    stroke="#8295a5"
+    stroke-width="4"
+    stroke-linejoin="round"
+  />
+
+  <!-- Architectural surface details -->
+
+  <g
+    stroke="#35434f"
+    stroke-width="2"
+    opacity="0.8"
+  >
+    <path d="M 128 176 H 384"/>
+    <path d="M 128 256 H 384"/>
+    <path d="M 128 336 H 384"/>
+
+    <path d="M 176 128 V 384"/>
+    <path d="M 256 128 V 384"/>
+    <path d="M 336 128 V 384"/>
+  </g>
+
+  <!-- Arena barriers -->
+
+  <g
+    stroke="#aab8c4"
+    stroke-width="14"
+    stroke-linecap="square"
+  >
+    <path d="M 120 144 H 300"/>
+    <path d="M 212 368 H 392"/>
+  </g>
+
+  <!-- Ricochet trajectory -->
+
+  <path
+    d="
+      M 128 316
+      L 256 160
+      L 350 280
+    "
+    fill="none"
+    stroke="#4b9fe8"
+    stroke-width="10"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-dasharray="18 14"
+    opacity="0.75"
+  />
+
+  <!-- Bank-shot impact marker -->
+
+  <g
+    stroke="#e5bd55"
+    stroke-width="5"
+    stroke-linecap="round"
+  >
+    <path d="M 256 158 L 240 180"/>
+    <path d="M 256 158 L 274 178"/>
+    <path d="M 256 158 V 184"/>
+  </g>
+
+  <!-- Player outline -->
+
+  <circle
+    cx="350"
+    cy="280"
+    r="35"
+    fill="none"
+    stroke="#4b9fe8"
+    stroke-width="3"
+    opacity="0.5"
+  />
+
+  <!-- Player body -->
+
+  <circle
+    cx="350"
+    cy="280"
+    r="27"
+    fill="#4b9fe8"
+    stroke="#101318"
+    stroke-width="3"
+  />
+
+  <!-- Direction indicator -->
+
+  <g
+    transform="translate(350 280) rotate(52)"
+  >
+    <path
+      d="M -7 -11 L 10 0 L -7 11"
+      fill="none"
+      stroke="#101318"
+      stroke-width="6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+
+</svg>
