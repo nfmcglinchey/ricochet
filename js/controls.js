@@ -1,10 +1,10 @@
 /**
  * RICOCHET
- * Unified Input and Control System
- * Version: 0.0.1
+ * Input Controller
+ * Version: 0.0.2
  *
- * Supports touch, mouse, stylus and keyboard.
- * Input is separated from physics and rendering.
+ * Direct movement, persistent directional aiming,
+ * instant forward firing and independent recharge.
  */
 
 import { CONFIG } from "./config.js";
@@ -12,11 +12,16 @@ import { CONFIG } from "./config.js";
 import {
   clamp,
   normalize,
+  magnitude,
   launchPlayer,
-  fireProjectile
+  setPlayerFacing,
+  fireForward
 } from "./physics.js";
 
 const C = CONFIG.controls;
+const W = CONFIG.world;
+
+const MAX_QUEUED_ACTIONS = 16;
 
 // --------------------------------------------------
 // Input controller
@@ -27,6 +32,7 @@ export class InputController {
   constructor(canvas, options = {}) {
 
     if (!(canvas instanceof HTMLCanvasElement)) {
+
       throw new Error(
         "InputController requires a canvas."
       );
@@ -34,19 +40,25 @@ export class InputController {
 
     this.canvas = canvas;
 
-    this.mode = C.defaultMode;
     this.enabled = true;
 
+    // Retained for compatibility with the
+    // existing game coordinator and interface.
+
+    this.mode = "move";
+
     this.pointerId = null;
+
     this.dragging = false;
 
     this.start = null;
     this.current = null;
 
     this.actions = [];
+
     this.keys = new Set();
 
-    this.maximumQueuedActions = 8;
+    this.buttonBindings = [];
 
     this.trajectoryEnabled =
       CONFIG.settings.trajectoryEnabled;
@@ -61,180 +73,204 @@ export class InputController {
       options.getViewport ??
       (() => this.defaultViewport());
 
-    this.previousTouchAction =
-      canvas.style.touchAction;
+    this.handlers = {
 
-    this.previousUserSelect =
-      canvas.style.userSelect;
+      pointerdown:
+        event => this.handlePointerDown(event),
 
-    this.canvas.style.touchAction = "none";
-    this.canvas.style.userSelect = "none";
+      pointermove:
+        event => this.handlePointerMove(event),
 
-    this.listeners = [];
+      pointerup:
+        event => this.handlePointerUp(event),
+
+      pointercancel:
+        event => this.handlePointerCancel(event),
+
+      lostpointercapture:
+        event => this.handleLostCapture(event),
+
+      contextmenu:
+        event => event.preventDefault(),
+
+      keydown:
+        event => this.handleKeyDown(event),
+
+      keyup:
+        event => this.handleKeyUp(event),
+
+      blur:
+        () => this.reset(),
+
+      resize:
+        () => this.reset(),
+
+      visibilitychange:
+        () => {
+
+          if (document.hidden) {
+            this.reset();
+          }
+        }
+    };
 
     this.bindEvents();
-  }
-
-  // ------------------------------------------------
-  // Coordinate conversion
-  // ------------------------------------------------
-
-  defaultViewport() {
-    const rect =
-      this.canvas.getBoundingClientRect();
-
-    const scale = Math.min(
-      rect.width / CONFIG.world.width,
-      rect.height / CONFIG.world.height
-    );
-
-    return {
-      scale,
-      offsetX:
-        (rect.width -
-          CONFIG.world.width * scale) / 2,
-
-      offsetY:
-        (rect.height -
-          CONFIG.world.height * scale) / 2
-    };
-  }
-
-  screenToWorld(clientX, clientY) {
-    const rect =
-      this.canvas.getBoundingClientRect();
-
-    const viewport = this.getViewport();
-
-    const scale =
-      Math.max(viewport.scale, 0.0001);
-
-    return {
-      x:
-        (clientX - rect.left -
-          viewport.offsetX) / scale,
-
-      y:
-        (clientY - rect.top -
-          viewport.offsetY) / scale
-    };
   }
 
   // ------------------------------------------------
   // Event registration
   // ------------------------------------------------
 
-  listen(target, type, handler, options) {
-    target.addEventListener(
-      type,
-      handler,
-      options
-    );
-
-    this.listeners.push({
-      target,
-      type,
-      handler,
-      options
-    });
-  }
-
   bindEvents() {
 
-    this.listen(
-      this.canvas,
+    const pointerEvents = [
+
       "pointerdown",
-      event => this.handlePointerDown(event),
-      { passive: false }
-    );
-
-    this.listen(
-      this.canvas,
       "pointermove",
-      event => this.handlePointerMove(event),
-      { passive: false }
-    );
-
-    this.listen(
-      this.canvas,
       "pointerup",
-      event => this.handlePointerUp(event),
-      { passive: false }
-    );
-
-    this.listen(
-      this.canvas,
       "pointercancel",
-      event => this.handlePointerCancel(event)
-    );
-
-    this.listen(
-      this.canvas,
       "lostpointercapture",
-      event => {
-        if (
-          event.pointerId === this.pointerId
-        ) {
-          this.cancelGesture();
-        }
-      }
-    );
+      "contextmenu"
 
-    this.listen(
-      this.canvas,
-      "contextmenu",
-      event => event.preventDefault()
-    );
+    ];
 
-    this.listen(
-      window,
+    for (const type of pointerEvents) {
+
+      this.canvas.addEventListener(
+
+        type,
+
+        this.handlers[type],
+
+        { passive: false }
+
+      );
+    }
+
+    window.addEventListener(
       "keydown",
-      event => this.handleKeyDown(event)
+      this.handlers.keydown
     );
 
-    this.listen(
-      window,
+    window.addEventListener(
       "keyup",
-      event => this.handleKeyUp(event)
+      this.handlers.keyup
     );
 
-    this.listen(
-      window,
+    window.addEventListener(
       "blur",
-      () => this.reset()
+      this.handlers.blur
     );
 
-    this.listen(
-      document,
-      "visibilitychange",
-      () => {
-        if (document.hidden) {
-          this.reset();
-        }
-      }
-    );
-
-    this.listen(
-      window,
+    window.addEventListener(
       "resize",
-      () => this.cancelGesture()
+      this.handlers.resize
     );
+
+    document.addEventListener(
+
+      "visibilitychange",
+
+      this.handlers.visibilitychange
+
+    );
+
+    this.canvas.style.touchAction = "none";
   }
 
   // ------------------------------------------------
-  // Pointer gestures
+  // Viewport conversion
+  // ------------------------------------------------
+
+  defaultViewport() {
+
+    const rectangle =
+      this.canvas.getBoundingClientRect();
+
+    const width = rectangle.width;
+    const height = rectangle.height;
+
+    const scale = Math.min(
+
+      width / W.width,
+
+      height / W.height
+
+    );
+
+    return {
+
+      width,
+
+      height,
+
+      scale,
+
+      offsetX:
+        (width - W.width * scale) / 2,
+
+      offsetY:
+        (height - W.height * scale) / 2
+
+    };
+  }
+
+  screenToWorld(clientX, clientY) {
+
+    const rectangle =
+      this.canvas.getBoundingClientRect();
+
+    const viewport = this.getViewport();
+
+    const scale = Math.max(
+
+      viewport.scale,
+
+      0.000001
+
+    );
+
+    return {
+
+      x: (
+
+        clientX -
+
+        rectangle.left -
+
+        viewport.offsetX
+
+      ) / scale,
+
+      y: (
+
+        clientY -
+
+        rectangle.top -
+
+        viewport.offsetY
+
+      ) / scale
+
+    };
+  }
+
+  // ------------------------------------------------
+  // Pointer gesture initialization
   // ------------------------------------------------
 
   handlePointerDown(event) {
 
-    if (!this.enabled ||
-        this.pointerId !== null) {
-      return;
-    }
+    if (!this.enabled) return;
+
+    if (this.pointerId !== null) return;
 
     if (
+
       event.pointerType === "mouse" &&
+
       event.button !== 0
+
     ) {
       return;
     }
@@ -242,175 +278,300 @@ export class InputController {
     event.preventDefault();
 
     const position = this.screenToWorld(
+
       event.clientX,
+
       event.clientY
+
     );
 
     this.pointerId = event.pointerId;
+
     this.dragging = true;
 
     this.start = position;
+
     this.current = { ...position };
 
     try {
+
       this.canvas.setPointerCapture(
+
         event.pointerId
+
       );
+
     } catch {
-      // Cancel if reliable capture is unavailable.
-      this.cancelGesture();
+
+      // Pointer capture may be unavailable
+      // on certain browsers or devices.
     }
   }
 
+  // ------------------------------------------------
+  // Live directional aiming
+  // ------------------------------------------------
+
   handlePointerMove(event) {
 
-    if (!this.enabled ||
-        !this.dragging ||
-        event.pointerId !== this.pointerId) {
+    if (
+
+      !this.enabled ||
+
+      !this.dragging ||
+
+      event.pointerId !== this.pointerId
+
+    ) {
       return;
     }
 
     event.preventDefault();
 
     this.current = this.screenToWorld(
+
       event.clientX,
+
       event.clientY
+
     );
+
+    const aim = this.getAim();
+
+    if (!aim || !aim.valid) return;
+
+    // Update facing during the drag.
+    // No movement cooldown is required.
+
+    this.enqueueAction({
+
+      type: "face",
+
+      directionX: aim.directionX,
+
+      directionY: aim.directionY
+
+    });
   }
+
+  // ------------------------------------------------
+  // Release gesture
+  // ------------------------------------------------
 
   handlePointerUp(event) {
 
     if (
+
+      !this.dragging ||
+
       event.pointerId !== this.pointerId
+
     ) {
       return;
     }
 
     event.preventDefault();
 
-    if (this.enabled && this.dragging) {
+    this.current = this.screenToWorld(
 
-      this.current = this.screenToWorld(
-        event.clientX,
-        event.clientY
-      );
+      event.clientX,
 
-      const aim = this.getAim();
+      event.clientY
 
-      if (aim && aim.valid) {
+    );
 
-        this.enqueueAction({
-          type: this.mode,
-          directionX: aim.directionX,
-          directionY: aim.directionY,
-          strength: aim.strength
-        });
-      }
+    const aim = this.getAim();
+
+    if (
+
+      this.enabled &&
+
+      aim &&
+
+      aim.valid
+
+    ) {
+
+      this.enqueueAction({
+
+        type: "move",
+
+        directionX: aim.directionX,
+
+        directionY: aim.directionY,
+
+        strength: aim.strength
+
+      });
     }
 
     this.cancelGesture();
   }
 
+  // ------------------------------------------------
+  // Gesture cancellation
+  // ------------------------------------------------
+
   handlePointerCancel(event) {
 
-    if (
-      event.pointerId === this.pointerId
-    ) {
-      this.cancelGesture();
+    if (event.pointerId !== this.pointerId) {
+      return;
     }
+
+    this.cancelGesture();
   }
 
-  cancelGesture() {
+  handleLostCapture(event) {
 
-    const previousId = this.pointerId;
+    if (event.pointerId !== this.pointerId) {
+      return;
+    }
+
+    this.cancelGesture(false);
+  }
+
+  cancelGesture(releaseCapture = true) {
+
+    const pointerId = this.pointerId;
 
     this.pointerId = null;
+
     this.dragging = false;
 
     this.start = null;
     this.current = null;
 
-    if (previousId !== null) {
+    if (
+
+      releaseCapture &&
+
+      pointerId !== null
+
+    ) {
+
       try {
+
         if (
+
           this.canvas.hasPointerCapture(
-            previousId
+
+            pointerId
+
           )
+
         ) {
+
           this.canvas.releasePointerCapture(
-            previousId
+
+            pointerId
+
           );
         }
+
       } catch {
-        // Pointer may already be released.
+
+        // The browser may already have
+        // released the pointer.
       }
     }
   }
 
   // ------------------------------------------------
-  // Aim and launch strength
+  // Calculate drag direction and strength
   // ------------------------------------------------
 
   getAim() {
 
-    if (!this.dragging ||
-        !this.start ||
-        !this.current) {
+    if (
+
+      !this.dragging ||
+
+      !this.start ||
+
+      !this.current
+
+    ) {
       return null;
     }
 
     let dx =
+
       this.current.x - this.start.x;
 
     let dy =
+
       this.current.y - this.start.y;
 
-    const dragDistance = Math.hypot(dx, dy);
+    const dragDistance = magnitude(dx, dy);
 
     if (C.invertDrag) {
+
       dx *= -1;
       dy *= -1;
     }
 
     const direction = normalize(dx, dy);
 
-    const valid =
-      dragDistance >= C.minimumDragDistance;
+    const strength = clamp(
 
-    const strength = valid
-      ? clamp(
-          dragDistance /
-            C.maximumDragDistance,
-          CONFIG.player.minimumImpulse,
-          1
-        )
-      : 0;
+      dragDistance /
+
+      Math.max(
+
+        C.maximumDragDistance,
+
+        0.000001
+
+      ),
+
+      CONFIG.player.minimumImpulse,
+
+      1
+
+    );
 
     return {
-      valid,
-      mode: this.mode,
+
+      valid:
+
+        dragDistance >=
+
+        C.minimumDragDistance,
+
+      mode: "move",
 
       directionX: direction.x,
+
       directionY: direction.y,
 
       strength,
+
       dragDistance,
 
       start: { ...this.start },
+
       current: { ...this.current }
+
     };
   }
 
   // ------------------------------------------------
-  // Trajectory preview
+  // Movement trajectory preview
   // ------------------------------------------------
 
   getTrajectory(player) {
 
-    if (!this.trajectoryEnabled ||
-        !C.showTrajectory ||
-        !player ||
-        !player.alive) {
+    if (
+
+      !this.enabled ||
+
+      !this.trajectoryEnabled ||
+
+      !player ||
+
+      !player.alive
+
+    ) {
       return null;
     }
 
@@ -420,100 +581,115 @@ export class InputController {
       return null;
     }
 
-    const ready = this.mode === "move"
-      ? player.impulseCooldown <= 0
-      : player.fireCooldown <= 0 &&
-        player.ammo > 0;
+    const ready =
 
-    const length = this.mode === "move"
-      ? C.trajectoryLength * aim.strength
-      : C.trajectoryLength;
+      player.impulseCooldown <= 0;
+
+    const length =
+
+      C.trajectoryLength *
+
+      aim.strength;
+
+    const count = Math.max(
+
+      1,
+
+      C.trajectoryDots
+
+    );
+
+    const offset = player.radius + 5;
 
     const dots = [];
 
-    for (
-      let i = 1;
-      i <= C.trajectoryDots;
-      i++
-    ) {
+    for (let i = 0; i < count; i++) {
 
       const progress =
-        i / C.trajectoryDots;
 
-      const offset =
-        player.radius + 5 +
+        count > 1
+
+          ? i / (count - 1)
+
+          : 0;
+
+      const distance =
+
+        offset +
+
         length * progress;
 
       dots.push({
+
         x:
+
           player.x +
-          aim.directionX * offset,
+
+          aim.directionX * distance,
 
         y:
+
           player.y +
-          aim.directionY * offset,
+
+          aim.directionY * distance,
 
         opacity:
-          1 - progress * 0.65
+
+          (1 - progress * 0.75) *
+
+          (ready ? 1 : 0.35)
+
       });
     }
 
     return {
-      mode: this.mode,
+
+      mode: "move",
+
       ready,
+
       strength: aim.strength,
+
       directionX: aim.directionX,
+
       directionY: aim.directionY,
+
       dots
+
     };
   }
 
   // ------------------------------------------------
-  // Mode selection
+  // Immediate forward firing
   // ------------------------------------------------
 
-  setMode(mode) {
+  requestFire() {
 
-    if (mode !== "move" &&
-        mode !== "fire") {
-      return false;
+    if (!this.enabled) return false;
+
+    // If a movement gesture is in progress,
+    // use its current facing before firing.
+
+    const aim = this.getAim();
+
+    if (aim && aim.valid) {
+
+      this.enqueueAction({
+
+        type: "face",
+
+        directionX: aim.directionX,
+
+        directionY: aim.directionY
+
+      });
     }
 
-    if (this.mode === mode) {
-      return true;
-    }
+    return this.enqueueAction({
 
-    this.cancelGesture();
+      type: "fire"
 
-    this.mode = mode;
-
-    this.onModeChange(mode);
-
-    return true;
-  }
-
-  toggleMode() {
-
-    return this.setMode(
-      this.mode === "move"
-        ? "fire"
-        : "move"
-    );
-  }
-
-  setEnabled(enabled) {
-
-    this.enabled = Boolean(enabled);
-
-    if (!this.enabled) {
-      this.reset();
-    }
-  }
-
-  setTrajectoryEnabled(enabled) {
-
-    this.trajectoryEnabled =
-      Boolean(enabled);
+    });
   }
 
   // ------------------------------------------------
@@ -522,30 +698,137 @@ export class InputController {
 
   requestPowerup() {
 
-    if (!this.enabled) {
-      return false;
-    }
+    if (!this.enabled) return false;
 
     return this.enqueueAction({
+
       type: "powerup"
+
     });
   }
 
   // ------------------------------------------------
-  // Action queue
+  // Legacy mode compatibility
+  // ------------------------------------------------
+
+  setMode(mode) {
+
+    if (mode === "fire") {
+
+      return this.requestFire();
+    }
+
+    if (mode !== "move") {
+
+      return false;
+    }
+
+    const changed =
+
+      this.mode !== "move";
+
+    this.mode = "move";
+
+    if (changed) {
+
+      this.onModeChange("move");
+    }
+
+    return true;
+  }
+
+  toggleMode() {
+
+    // Movement is always active.
+    // There is no separate firing mode.
+
+    return this.requestFire();
+  }
+
+  // ------------------------------------------------
+  // Enable and disable input
+  // ------------------------------------------------
+
+  setEnabled(enabled) {
+
+    this.enabled = Boolean(enabled);
+
+    if (!this.enabled) {
+
+      this.reset();
+    }
+  }
+
+  setTrajectoryEnabled(enabled) {
+
+    this.trajectoryEnabled =
+
+      Boolean(enabled);
+  }
+
+  // ------------------------------------------------
+  // Input action queue
   // ------------------------------------------------
 
   enqueueAction(action) {
 
-    if (!this.enabled) {
+    if (!this.enabled || !action) {
+
       return false;
     }
 
+    // Replace consecutive facing updates
+    // rather than accumulating pointer events.
+
+    if (action.type === "face") {
+
+      const last =
+
+        this.actions[
+
+          this.actions.length - 1
+
+        ];
+
+      if (last?.type === "face") {
+
+        this.actions[
+
+          this.actions.length - 1
+
+        ] = action;
+
+        this.onInput(action);
+
+        return true;
+      }
+    }
+
     if (
+
       this.actions.length >=
-      this.maximumQueuedActions
+
+      MAX_QUEUED_ACTIONS
+
     ) {
-      return false;
+
+      // Discard a redundant facing update
+      // before discarding an intentional action.
+
+      const index = this.actions.findIndex(
+
+        item => item.type === "face"
+
+      );
+
+      if (index >= 0) {
+
+        this.actions.splice(index, 1);
+
+      } else {
+
+        return false;
+      }
     }
 
     this.actions.push(action);
@@ -568,134 +851,47 @@ export class InputController {
   // Keyboard support
   // ------------------------------------------------
 
-  handleKeyDown(event) {
-
-    if (!this.enabled ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey) {
-      return;
-    }
-
-    const target = event.target;
-
-    if (
-      target instanceof HTMLElement &&
-      (
-        target.isContentEditable ||
-        ["INPUT", "TEXTAREA", "SELECT", "BUTTON"]
-          .includes(target.tagName)
-      )
-    ) {
-      return;
-    }
-
-    const key = event.key.toLowerCase();
-
-    const supported = [
-      "arrowup",
-      "arrowdown",
-      "arrowleft",
-      "arrowright",
-      "w",
-      "a",
-      "s",
-      "d",
-      " ",
-      "q",
-      "e",
-      "1",
-      "2"
-    ];
-
-    if (!supported.includes(key)) {
-      return;
-    }
-
-    event.preventDefault();
-
-    this.keys.add(key);
-
-    if (event.repeat) {
-      return;
-    }
-
-    if (key === "1") {
-      this.setMode("move");
-      return;
-    }
-
-    if (key === "2") {
-      this.setMode("fire");
-      return;
-    }
-
-    if (key === "q") {
-      this.toggleMode();
-      return;
-    }
-
-    if (key === "e") {
-      this.requestPowerup();
-      return;
-    }
-
-    if (key === " ") {
-
-      const direction =
-        this.getKeyboardDirection();
-
-      if (
-        direction.x !== 0 ||
-        direction.y !== 0
-      ) {
-
-        this.enqueueAction({
-          type: this.mode,
-          directionX: direction.x,
-          directionY: direction.y,
-          strength: 1
-        });
-      }
-    }
-  }
-
-  handleKeyUp(event) {
-
-    this.keys.delete(
-      event.key.toLowerCase()
-    );
-  }
-
   getKeyboardDirection() {
 
     let x = 0;
     let y = 0;
 
     if (
-      this.keys.has("a") ||
-      this.keys.has("arrowleft")
+
+      this.keys.has("arrowleft") ||
+
+      this.keys.has("a")
+
     ) {
       x--;
     }
 
     if (
-      this.keys.has("d") ||
-      this.keys.has("arrowright")
+
+      this.keys.has("arrowright") ||
+
+      this.keys.has("d")
+
     ) {
       x++;
     }
 
     if (
-      this.keys.has("w") ||
-      this.keys.has("arrowup")
+
+      this.keys.has("arrowup") ||
+
+      this.keys.has("w")
+
     ) {
       y--;
     }
 
     if (
-      this.keys.has("s") ||
-      this.keys.has("arrowdown")
+
+      this.keys.has("arrowdown") ||
+
+      this.keys.has("s")
+
     ) {
       y++;
     }
@@ -703,93 +899,389 @@ export class InputController {
     return normalize(x, y);
   }
 
+  isEditableTarget(target) {
+
+    if (!target) return false;
+
+    return Boolean(
+
+      target.isContentEditable ||
+
+      target.tagName === "INPUT" ||
+
+      target.tagName === "SELECT" ||
+
+      target.tagName === "TEXTAREA"
+
+    );
+  }
+
+  handleKeyDown(event) {
+
+    if (
+
+      !this.enabled ||
+
+      this.isEditableTarget(event.target)
+
+    ) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+
+    const directionKeys = [
+
+      "arrowup",
+      "arrowdown",
+      "arrowleft",
+      "arrowright",
+
+      "w",
+      "a",
+      "s",
+      "d"
+
+    ];
+
+    if (directionKeys.includes(key)) {
+
+      event.preventDefault();
+
+      this.keys.add(key);
+
+      const direction =
+
+        this.getKeyboardDirection();
+
+      if (
+
+        magnitude(
+
+          direction.x,
+
+          direction.y
+
+        ) > 0
+
+      ) {
+
+        this.enqueueAction({
+
+          type: "face",
+
+          directionX: direction.x,
+
+          directionY: direction.y
+
+        });
+      }
+
+      return;
+    }
+
+    if (event.repeat) return;
+
+    // Space: move in the selected direction.
+
+    if (key === " ") {
+
+      event.preventDefault();
+
+      const direction =
+
+        this.getKeyboardDirection();
+
+      if (
+
+        magnitude(
+
+          direction.x,
+
+          direction.y
+
+        ) > 0
+
+      ) {
+
+        this.enqueueAction({
+
+          type: "move",
+
+          directionX: direction.x,
+
+          directionY: direction.y,
+
+          strength: 1
+
+        });
+      }
+
+      return;
+    }
+
+    // F or Enter: immediately fire forward.
+
+    if (
+
+      key === "f" ||
+
+      key === "enter" ||
+
+      key === "2"
+
+    ) {
+
+      event.preventDefault();
+
+      this.requestFire();
+
+      return;
+    }
+
+    // E: activate the collected power-up.
+
+    if (key === "e") {
+
+      event.preventDefault();
+
+      this.requestPowerup();
+    }
+  }
+
+  handleKeyUp(event) {
+
+    this.keys.delete(
+
+      event.key.toLowerCase()
+
+    );
+  }
+
   // ------------------------------------------------
-  // Optional interface button binding
+  // Interface button registration
   // ------------------------------------------------
 
   bindButtons({
-    moveButton,
-    fireButton,
-    powerupButton
+
+    moveButton = null,
+
+    fireButton = null,
+
+    powerupButton = null
+
   } = {}) {
 
-    if (moveButton) {
-      this.listen(
-        moveButton,
+    this.unbindButtons();
+
+    const bind = (element, handler) => {
+
+      if (!element) return;
+
+      element.addEventListener(
+
         "click",
-        () => this.setMode("move")
+
+        handler
+
       );
-    }
+
+      this.buttonBindings.push({
+
+        element,
+
+        handler
+
+      });
+    };
+
+    // The old movement button is retained
+    // temporarily until the interface update.
+
+    bind(moveButton, event => {
+
+      event.preventDefault();
+
+      this.setMode("move");
+    });
+
+    bind(fireButton, event => {
+
+      event.preventDefault();
+
+      this.requestFire();
+    });
+
+    bind(powerupButton, event => {
+
+      event.preventDefault();
+
+      this.requestPowerup();
+    });
 
     if (fireButton) {
-      this.listen(
-        fireButton,
-        "click",
-        () => this.setMode("fire")
+
+      fireButton.style.touchAction =
+
+        "manipulation";
+
+      fireButton.setAttribute(
+
+        "aria-label",
+
+        "Fire forward"
+
       );
     }
 
     if (powerupButton) {
-      this.listen(
-        powerupButton,
-        "click",
-        () => this.requestPowerup()
-      );
+
+      powerupButton.style.touchAction =
+
+        "manipulation";
     }
   }
 
+  unbindButtons() {
+
+    for (const binding of this.buttonBindings) {
+
+      binding.element.removeEventListener(
+
+        "click",
+
+        binding.handler
+
+      );
+    }
+
+    this.buttonBindings = [];
+  }
+
   // ------------------------------------------------
-  // Reset and cleanup
+  // Reset transient input state
   // ------------------------------------------------
 
   reset() {
 
     this.cancelGesture();
 
+    this.actions = [];
+
     this.keys.clear();
 
-    this.actions = [];
+    this.mode = "move";
   }
+
+  // ------------------------------------------------
+  // Complete input cleanup
+  // ------------------------------------------------
 
   destroy() {
 
-    this.setEnabled(false);
+    this.enabled = false;
 
-    for (const listener of this.listeners) {
+    this.reset();
 
-      listener.target.removeEventListener(
-        listener.type,
-        listener.handler,
-        listener.options
+    this.unbindButtons();
+
+    const pointerEvents = [
+
+      "pointerdown",
+      "pointermove",
+      "pointerup",
+      "pointercancel",
+      "lostpointercapture",
+      "contextmenu"
+
+    ];
+
+    for (const type of pointerEvents) {
+
+      this.canvas.removeEventListener(
+
+        type,
+
+        this.handlers[type]
+
       );
     }
 
-    this.listeners = [];
+    window.removeEventListener(
 
-    this.canvas.style.touchAction =
-      this.previousTouchAction;
+      "keydown",
 
-    this.canvas.style.userSelect =
-      this.previousUserSelect;
+      this.handlers.keydown
+
+    );
+
+    window.removeEventListener(
+
+      "keyup",
+
+      this.handlers.keyup
+
+    );
+
+    window.removeEventListener(
+
+      "blur",
+
+      this.handlers.blur
+
+    );
+
+    window.removeEventListener(
+
+      "resize",
+
+      this.handlers.resize
+
+    );
+
+    document.removeEventListener(
+
+      "visibilitychange",
+
+      this.handlers.visibilitychange
+
+    );
   }
 }
 
 // --------------------------------------------------
-// Physics action execution
+// Input processing
 // --------------------------------------------------
 
 export function processInputActions(
+
   controller,
+
   world,
+
   player,
+
   activatePowerup = null
+
 ) {
 
-  const actions = controller.consumeActions();
+  if (!controller) return [];
 
-  if (!player ||
-      !player.alive ||
-      !controller.enabled) {
+  const actions =
+
+    controller.consumeActions();
+
+  if (
+
+    !controller.enabled ||
+
+    !world ||
+
+    !player ||
+
+    !player.alive
+
+  ) {
     return [];
   }
 
@@ -801,25 +1293,65 @@ export function processInputActions(
 
     switch (action.type) {
 
-      case "move":
+      // Facing is independent of movement
+      // and projectile recharge.
 
-        success = launchPlayer(
-          world,
+      case "face":
+
+        success = setPlayerFacing(
+
           player,
+
           action.directionX,
-          action.directionY,
-          action.strength
+
+          action.directionY
+
         );
 
         break;
 
+      // Launch movement if charged.
+      // Facing still updates if not charged.
+
+      case "move":
+
+        setPlayerFacing(
+
+          player,
+
+          action.directionX,
+
+          action.directionY
+
+        );
+
+        success = launchPlayer(
+
+          world,
+
+          player,
+
+          action.directionX,
+
+          action.directionY,
+
+          action.strength
+
+        );
+
+        break;
+
+      // Always fire in the player's
+      // current facing direction.
+
       case "fire":
 
-        success = fireProjectile(
+        success = fireForward(
+
           world,
-          player,
-          action.directionX,
-          action.directionY
+
+          player
+
         );
 
         break;
@@ -827,10 +1359,19 @@ export function processInputActions(
       case "powerup":
 
         if (
-          typeof activatePowerup === "function"
+
+          typeof activatePowerup ===
+
+          "function"
+
         ) {
-          success = Boolean(
-            activatePowerup(world, player)
+
+          success = activatePowerup(
+
+            world,
+
+            player
+
           );
         }
 
@@ -838,8 +1379,11 @@ export function processInputActions(
     }
 
     results.push({
+
       type: action.type,
-      success
+
+      success: Boolean(success)
+
     });
   }
 
@@ -851,12 +1395,18 @@ export function processInputActions(
 // --------------------------------------------------
 
 export function createControls(
+
   canvas,
+
   options = {}
+
 ) {
 
   return new InputController(
+
     canvas,
+
     options
+
   );
 }
