@@ -1,11 +1,7 @@
 /**
  * RICOCHET
- * Application Entry Point
- * Version: 0.0.2
- *
- * Application initialization, interface integration,
- * direct combat controls, persistent settings,
- * sound effects and competition management.
+ * Application Controller
+ * Version: 0.0.3
  */
 
 import { CONFIG } from "./config.js";
@@ -15,2604 +11,3223 @@ import {
   GAME_STATES
 } from "./game.js";
 
-const APP_VERSION = "0.0.2";
+const APP_VERSION = "0.0.3";
+const SETTINGS_KEY = "ricochet.settings";
 
-const STORAGE_KEY = "ricochet.settings.v1";
+const $ = id => document.getElementById(id);
+
+const clamp = (value, min, max) =>
+  Math.max(min, Math.min(max, value));
 
 const DEFAULT_SETTINGS = {
-
   ...CONFIG.settings,
 
-  difficulty: CONFIG.ai.defaultDifficulty
+  difficulty: CONFIG.ai.defaultDifficulty,
 
+  autoFire: true,
+
+  leftHandedControls: false
 };
 
-// --------------------------------------------------
-// General utilities
-// --------------------------------------------------
+// ==========================================
+// DOM REFERENCES
+// ==========================================
 
-function requireElement(id) {
+const ui = {
+  app: $("app"),
 
-  const element = document.getElementById(id);
+  canvas: $("game-canvas"),
 
-  if (!element) {
+  round: $("round-display"),
+  remaining: $("remaining-display"),
+  timer: $("timer-display"),
 
-    throw new Error(
-      `Required interface element missing: ${id}`
-    );
+  pauseButton: $("pause-button"),
+
+  scoreboard: $("scoreboard"),
+
+  arenaName: $("arena-name"),
+
+  announcement: $("game-announcement"),
+  announcementTitle: $("announcement-title"),
+  announcementSubtitle: $("announcement-subtitle"),
+
+  countdown: $("countdown"),
+
+  spectator: $("spectator-banner"),
+
+  contraction: $("contraction-banner"),
+  contractionLabel: $("contraction-label"),
+
+  playerStatus: $("player-status"),
+  instabilityValue: $("instability-value"),
+  instabilityMeter: $("instability-meter"),
+  instabilityFill: $("instability-fill"),
+  playerCondition: $("player-condition"),
+
+  controls: $("game-controls"),
+
+  joystick: $("joystick-base") || $("joystick"),
+  joystickKnob: $("joystick-knob"),
+
+  fireButton: $("fire-button"),
+
+  powerupButton: $("powerup-button"),
+  powerupSymbol: $("powerup-symbol"),
+  powerupName: $("powerup-name"),
+  powerupTime: $("powerup-time"),
+  powerupProgress: $("powerup-progress"),
+
+  ammoMeter: $("ammo-meter"),
+  ammoCount: $("ammo-count"),
+
+  menu: $("menu-overlay"),
+  tutorial: $("tutorial-overlay"),
+  pause: $("pause-overlay"),
+  results: $("results-overlay"),
+  settings: $("settings-overlay"),
+  error: $("error-overlay"),
+  loading: $("loading-overlay"),
+
+  startButton: $("start-button"),
+  practiceButton: $("practice-button"),
+
+  tutorialButton: $("how-to-play-button"),
+  tutorialBack: $("tutorial-back-button"),
+
+  settingsButton: $("settings-button"),
+  pauseSettingsButton: $("pause-settings-button"),
+  settingsBack: $("settings-back-button"),
+
+  resumeButton: $("resume-button"),
+  restartButton: $("restart-button"),
+  quitButton: $("quit-button"),
+
+  rematchButton: $("rematch-button"),
+  newMatchButton: $("new-match-button"),
+  continueButton: $("continue-button"),
+
+  resultsTitle: $("results-title"),
+  resultsSubtitle: $("results-subtitle"),
+  resultsEyebrow: $("results-eyebrow"),
+  resultsContent: $("results-content"),
+  roundHistory: $("round-history"),
+
+  difficulty: $("difficulty-select"),
+  sound: $("sound-toggle"),
+  haptics: $("haptics-toggle"),
+  volume: $("volume-slider"),
+  reducedMotion: $("reduced-motion-toggle"),
+  autoFire: $("auto-fire-toggle"),
+  leftHanded: $("left-handed-toggle"),
+
+  installSection: $("install-section"),
+  installButton: $("install-button"),
+  installHint: $("install-hint"),
+
+  version: $("version-display"),
+
+  errorMessage: $("error-message"),
+  reloadButton: $("reload-button")
+};
+
+const overlays = [
+  ui.menu,
+  ui.tutorial,
+  ui.pause,
+  ui.results,
+  ui.settings,
+  ui.error,
+  ui.loading
+].filter(Boolean);
+
+const ammoPips = Array.from(
+  document.querySelectorAll(".ammo-pip")
+);
+
+const scoreCards = CONFIG.players.map(
+  player => ({
+    id: player.id,
+
+    element: $(`score-${player.id}`),
+
+    lastScore: 0
+  })
+);
+
+// ==========================================
+// APPLICATION STATE
+// ==========================================
+
+let game = null;
+
+let settings = loadSettings();
+
+let latestSnapshot = null;
+
+let settingsReturnTo = "menu";
+
+let announcementTimeout = null;
+
+let arenaNameTimeout = null;
+
+let installPrompt = null;
+
+let fatalError = false;
+
+let lastCountdown = null;
+
+let lastAliveCount = null;
+
+let lastRound = null;
+
+let lastBankAnnouncement = 0;
+
+let lastKnockoutTime = 0;
+
+let knockoutChain = 0;
+
+let lastHapticTime = 0;
+
+let lastState = null;
+
+let previousPowerupState = "";
+
+// ==========================================
+// DOM UTILITIES
+// ==========================================
+
+function show(element, visible = true) {
+  if (!element) return;
+
+  element.hidden = !visible;
+
+  element.classList.toggle(
+    "active",
+    visible
+  );
+}
+
+function setText(element, value) {
+  if (!element) return;
+
+  const text = String(value ?? "");
+
+  if (element.textContent !== text) {
+    element.textContent = text;
+  }
+}
+
+function bind(element, event, handler) {
+  if (!element) return;
+
+  element.addEventListener(
+    event,
+    handler
+  );
+}
+
+function createElement(
+  tag,
+  className,
+  text = null
+) {
+  const element =
+    document.createElement(tag);
+
+  if (className) {
+    element.className = className;
+  }
+
+  if (text !== null) {
+    element.textContent = text;
   }
 
   return element;
 }
 
-function setText(element, value) {
-
-  if (!element) return;
-
-  const text = String(value);
-
-  if (element.textContent !== text) {
-
-    element.textContent = text;
+function showOverlay(element = null) {
+  for (const overlay of overlays) {
+    show(
+      overlay,
+      overlay === element
+    );
   }
-}
-
-function setVisible(element, visible) {
-
-  if (!element) return;
-
-  element.hidden = !visible;
-}
-
-function setDisabled(element, disabled) {
-
-  if (!element) return;
-
-  element.disabled = Boolean(disabled);
-}
-
-function clamp(value, minimum, maximum) {
-
-  return Math.max(
-    minimum,
-    Math.min(maximum, value)
-  );
 }
 
 function formatTime(seconds) {
-
   const total = Math.max(
-
     0,
-
     Math.ceil(seconds || 0)
-
   );
 
-  const minutes = Math.floor(total / 60);
+  const minutes =
+    Math.floor(total / 60);
 
-  const remaining = total % 60;
+  const remainder =
+    total % 60;
 
   return (
-
     `${minutes}:` +
-
-    String(remaining).padStart(2, "0")
-
+    String(remainder).padStart(2, "0")
   );
 }
 
-function ordinal(value) {
-
-  const number = Number(value);
-
-  const lastTwo = number % 100;
-
-  if (lastTwo >= 11 && lastTwo <= 13) {
-
-    return `${number}TH`;
-  }
-
-  switch (number % 10) {
-
+function formatPlacement(rank) {
+  switch (rank) {
     case 1:
-      return `${number}ST`;
+      return "1ST";
 
     case 2:
-      return `${number}ND`;
+      return "2ND";
 
     case 3:
-      return `${number}RD`;
+      return "3RD";
+
+    case 4:
+      return "4TH";
 
     default:
-      return `${number}TH`;
+      return `${rank ?? "-"}TH`;
   }
 }
 
-// --------------------------------------------------
-// Persistent settings
-// --------------------------------------------------
-
-function validateSettings(input = {}) {
-
-  const settings = {
-
-    ...DEFAULT_SETTINGS
-
-  };
-
-  if (!input || typeof input !== "object") {
-
-    return settings;
-  }
-
-  if (CONFIG.ai.difficulties[input.difficulty]) {
-
-    settings.difficulty = input.difficulty;
-  }
-
-  const booleanKeys = [
-
-    "soundEnabled",
-
-    "hapticsEnabled",
-
-    "trajectoryEnabled",
-
-    "reducedMotion"
-
-  ];
-
-  for (const key of booleanKeys) {
-
-    if (typeof input[key] === "boolean") {
-
-      settings[key] = input[key];
-    }
-  }
-
-  if (Number.isFinite(input.masterVolume)) {
-
-    settings.masterVolume = clamp(
-
-      input.masterVolume,
-
-      0,
-
-      1
-
-    );
-  }
-
-  return settings;
+function isCombatState(state) {
+  return (
+    state === GAME_STATES.PLAYING ||
+    state === GAME_STATES.SUDDEN_DEATH
+  );
 }
+
+// ==========================================
+// SETTINGS STORAGE
+// ==========================================
 
 function loadSettings() {
+  let saved = {};
 
   try {
+    const raw =
+      localStorage.getItem(
+        SETTINGS_KEY
+      );
 
-    const stored = localStorage.getItem(
-
-      STORAGE_KEY
-
-    );
-
-    if (!stored) {
-
-      return { ...DEFAULT_SETTINGS };
+    if (raw) {
+      saved = JSON.parse(raw) || {};
     }
 
-    return validateSettings(
-
-      JSON.parse(stored)
-
+  } catch (error) {
+    console.warn(
+      "Settings could not be loaded.",
+      error
     );
-
-  } catch {
-
-    return { ...DEFAULT_SETTINGS };
   }
+
+  const result = {
+    ...DEFAULT_SETTINGS
+  };
+
+  for (
+    const key of
+    Object.keys(DEFAULT_SETTINGS)
+  ) {
+    if (
+      typeof DEFAULT_SETTINGS[key] ===
+      "boolean"
+    ) {
+      if (
+        typeof saved[key] === "boolean"
+      ) {
+        result[key] = saved[key];
+      }
+    }
+  }
+
+  if (
+    CONFIG.ai.difficulties[
+      saved.difficulty
+    ]
+  ) {
+    result.difficulty =
+      saved.difficulty;
+  }
+
+  if (
+    Number.isFinite(
+      saved.masterVolume
+    )
+  ) {
+    result.masterVolume = clamp(
+      saved.masterVolume,
+      0,
+      1
+    );
+  }
+
+  return result;
 }
 
-function saveSettings(settings) {
-
+function saveSettings() {
   try {
-
     localStorage.setItem(
-
-      STORAGE_KEY,
+      SETTINGS_KEY,
 
       JSON.stringify(settings)
-
     );
 
-  } catch {
-
-    // Gameplay remains available when
-    // persistent browser storage is blocked.
+  } catch (error) {
+    console.warn(
+      "Settings could not be saved.",
+      error
+    );
   }
 }
 
-// --------------------------------------------------
-// Audio engine
-// --------------------------------------------------
+function synchronizeSettings() {
+  if (ui.difficulty) {
+    ui.difficulty.value =
+      settings.difficulty;
+  }
+
+  if (ui.sound) {
+    ui.sound.checked =
+      settings.soundEnabled;
+  }
+
+  if (ui.haptics) {
+    ui.haptics.checked =
+      settings.hapticsEnabled;
+  }
+
+  if (ui.volume) {
+    ui.volume.value = Math.round(
+      settings.masterVolume * 100
+    );
+  }
+
+  if (ui.reducedMotion) {
+    ui.reducedMotion.checked =
+      settings.reducedMotion;
+  }
+
+  if (ui.autoFire) {
+    ui.autoFire.checked =
+      settings.autoFire;
+  }
+
+  if (ui.leftHanded) {
+    ui.leftHanded.checked =
+      settings.leftHandedControls;
+  }
+}
+
+function applySettings() {
+  if (ui.app) {
+    ui.app.classList.toggle(
+      "left-handed",
+      settings.leftHandedControls
+    );
+
+    ui.app.classList.toggle(
+      "reduced-motion",
+      settings.reducedMotion
+    );
+  }
+
+  audio.configure(
+    settings.soundEnabled,
+    settings.masterVolume
+  );
+
+  if (game) {
+    game.updateSettings(settings);
+
+    game.controls?.updateSettings?.(
+      settings
+    );
+
+    if (
+      game.controls &&
+      !settings.autoFire
+    ) {
+      game.controls.fireHeld = false;
+
+      game.controls.keyboardFireHeld =
+        false;
+    }
+  }
+
+  synchronizeSettings();
+
+  saveSettings();
+}
+
+function updateSetting(key, value) {
+  settings[key] = value;
+
+  applySettings();
+}
+
+// ==========================================
+// AUDIO ENGINE
+// ==========================================
 
 class AudioEngine {
 
-  constructor(settings) {
-
-    this.settings = { ...settings };
-
+  constructor() {
     this.context = null;
 
     this.master = null;
 
+    this.enabled = true;
+
+    this.volume = 0.5;
+
     this.lastPlayed = new Map();
 
-    this.unavailable = false;
+    this.noiseBuffer = null;
   }
 
-  async unlock() {
+  configure(enabled, volume) {
+    this.enabled = Boolean(enabled);
 
-    if (
-
-      this.unavailable ||
-
-      !this.settings.soundEnabled
-
-    ) {
-      return;
-    }
-
-    try {
-
-      if (!this.context) {
-
-        const AudioContextClass =
-
-          window.AudioContext ||
-
-          window.webkitAudioContext;
-
-        if (!AudioContextClass) {
-
-          this.unavailable = true;
-
-          return;
-        }
-
-        this.context = new AudioContextClass();
-
-        this.master = this.context.createGain();
-
-        this.master.gain.value =
-
-          this.settings.masterVolume;
-
-        this.master.connect(
-
-          this.context.destination
-
-        );
-      }
-
-      if (this.context.state === "suspended") {
-
-        await this.context.resume();
-      }
-
-    } catch {
-
-      // Audio failure must not stop gameplay.
-    }
-  }
-
-  updateSettings(settings) {
-
-    this.settings = { ...settings };
+    this.volume = clamp(
+      volume,
+      0,
+      1
+    );
 
     if (this.master && this.context) {
-
-      const volume = settings.soundEnabled
-
-        ? settings.masterVolume
-
-        : 0;
-
       this.master.gain.setTargetAtTime(
-
-        volume,
+        this.enabled ? this.volume : 0,
 
         this.context.currentTime,
 
         0.02
-
       );
     }
   }
 
-  allowSound(type, interval = 0.04) {
+  async unlock() {
+    if (!this.enabled) return;
 
-    if (
+    try {
+      if (!this.context) {
+        const AudioContextClass =
+          window.AudioContext ||
+          window.webkitAudioContext;
 
-      !this.settings.soundEnabled ||
+        if (!AudioContextClass) {
+          return;
+        }
 
-      !this.context ||
+        this.context =
+          new AudioContextClass();
 
-      !this.master ||
+        this.master =
+          this.context.createGain();
 
-      this.context.state !== "running"
+        this.master.gain.value =
+          this.volume;
 
+        this.master.connect(
+          this.context.destination
+        );
+
+        this.createNoiseBuffer();
+      }
+
+      if (
+        this.context.state ===
+        "suspended"
+      ) {
+        await this.context.resume();
+      }
+
+    } catch (error) {
+      console.warn(
+        "Audio unavailable.",
+        error
+      );
+    }
+  }
+
+  createNoiseBuffer() {
+    if (!this.context) return;
+
+    const length = Math.floor(
+      this.context.sampleRate * 0.2
+    );
+
+    const buffer =
+      this.context.createBuffer(
+        1,
+        length,
+        this.context.sampleRate
+      );
+
+    const data =
+      buffer.getChannelData(0);
+
+    for (
+      let index = 0;
+      index < length;
+      index++
     ) {
-
-      return false;
+      data[index] =
+        Math.random() * 2 - 1;
     }
 
-    const now = this.context.currentTime;
+    this.noiseBuffer = buffer;
+  }
+
+  canPlay() {
+    return (
+      this.enabled &&
+      this.volume > 0 &&
+      this.context &&
+      this.master &&
+      this.context.state === "running"
+    );
+  }
+
+  throttle(name, interval) {
+    const now = performance.now();
 
     const previous =
-
-      this.lastPlayed.get(type) ??
-
+      this.lastPlayed.get(name) ??
       -Infinity;
 
     if (now - previous < interval) {
-
       return false;
     }
 
-    this.lastPlayed.set(type, now);
+    this.lastPlayed.set(name, now);
 
     return true;
   }
 
-  tone(
-    frequency,
-    duration = 0.08,
-    volume = 0.15,
-    type = "sine",
+  tone({
+    frequency = 440,
     endFrequency = frequency,
+    duration = 0.08,
+    gain = 0.1,
+    type = "sine",
     delay = 0
-  ) {
+  } = {}) {
+    if (!this.canPlay()) return;
 
-    if (
+    const context = this.context;
 
-      !this.settings.soundEnabled ||
+    const start =
+      context.currentTime + delay;
 
-      !this.context ||
+    const end =
+      start + duration;
 
-      !this.master ||
+    const oscillator =
+      context.createOscillator();
 
-      this.context.state !== "running"
+    const envelope =
+      context.createGain();
 
-    ) {
-      return;
-    }
+    oscillator.type = type;
 
-    try {
-
-      const now =
-
-        this.context.currentTime + delay;
-
-      const oscillator =
-
-        this.context.createOscillator();
-
-      const gain =
-
-        this.context.createGain();
-
-      oscillator.type = type;
-
-      oscillator.frequency.setValueAtTime(
-
-        Math.max(20, frequency),
-
-        now
-
-      );
-
-      oscillator.frequency.exponentialRampToValueAtTime(
-
-        Math.max(20, endFrequency),
-
-        now + duration
-
-      );
-
-      gain.gain.setValueAtTime(
-
-        0.001,
-
-        now
-
-      );
-
-      gain.gain.linearRampToValueAtTime(
-
-        Math.max(0.001, volume),
-
-        now + 0.008
-
-      );
-
-      gain.gain.exponentialRampToValueAtTime(
-
-        0.001,
-
-        now + duration
-
-      );
-
-      oscillator.connect(gain);
-
-      gain.connect(this.master);
-
-      oscillator.start(now);
-
-      oscillator.stop(now + duration + 0.01);
-
-      oscillator.onended = () => {
-
-        oscillator.disconnect();
-
-        gain.disconnect();
-      };
-
-    } catch {
-
-      // Ignore isolated audio errors.
-    }
-  }
-
-  countdown() {
-
-    if (!this.allowSound("countdown", 0.15)) {
-
-      return;
-    }
-
-    this.tone(
-
-      440,
-
-      0.09,
-
-      0.12,
-
-      "sine"
-
-    );
-  }
-
-  playEvent(event) {
-
-    if (!event?.type) return;
-
-    if (!this.allowSound(event.type)) return;
-
-    switch (event.type) {
-
-      case "launch":
-
-        this.tone(
-          160, 0.08, 0.12, "triangle", 90
-        );
-
-        break;
-
-      case "fire":
-
-        this.tone(
-          720, 0.045, 0.09, "triangle", 230
-        );
-
-        break;
-
-      case "collision":
-
-        this.tone(
-          115, 0.065, 0.13, "triangle", 65
-        );
-
-        break;
-
-      case "projectileHit":
-
-        this.tone(
-          260, 0.06, 0.11, "triangle", 100
-        );
-
-        break;
-
-      case "ricochet":
-
-        this.tone(
-          1100, 0.035, 0.05, "sine", 550
-        );
-
-        break;
-
-      case "elimination":
-
-        this.tone(
-          320, 0.24, 0.15, "triangle", 65
-        );
-
-        break;
-
-      case "powerupIncoming":
-
-        this.tone(
-          520, 0.10, 0.10, "sine"
-        );
-
-        this.tone(
-          780, 0.12, 0.10, "sine", 780, 0.13
-        );
-
-        break;
-
-      case "powerupCollected":
-
-        this.tone(
-          440, 0.08, 0.12, "sine"
-        );
-
-        this.tone(
-          660, 0.12, 0.12, "sine", 880, 0.08
-        );
-
-        break;
-
-      case "powerupActivated":
-
-        this.tone(
-          330, 0.20, 0.13, "triangle", 990
-        );
-
-        break;
-
-      case "blast":
-
-        this.tone(
-          100, 0.22, 0.18, "triangle", 35
-        );
-
-        break;
-
-      case "shield":
-
-        this.tone(
-          900, 0.12, 0.10, "sine", 400
-        );
-
-        break;
-
-      case "combatStarted":
-
-        this.tone(
-          880, 0.15, 0.14, "triangle"
-        );
-
-        break;
-
-      case "suddenDeath":
-
-        this.tone(
-          220, 0.30, 0.12, "triangle", 110
-        );
-
-        break;
-
-      case "roundEnded":
-
-        this.tone(
-          330, 0.12, 0.10, "sine"
-        );
-
-        this.tone(
-          495, 0.16, 0.10, "sine", 495, 0.12
-        );
-
-        break;
-
-      case "matchEnded":
-
-        this.tone(
-          392, 0.15, 0.12, "sine"
-        );
-
-        this.tone(
-          523, 0.15, 0.12, "sine", 523, 0.15
-        );
-
-        this.tone(
-          659, 0.25, 0.12, "sine", 659, 0.30
-        );
-
-        break;
-    }
-  }
-
-  destroy() {
-
-    if (this.context) {
-
-      try {
-
-        this.context.close().catch(() => {});
-
-      } catch {
-
-        // Ignore cleanup errors.
-      }
-    }
-
-    this.context = null;
-
-    this.master = null;
-
-    this.lastPlayed.clear();
-  }
-}
-
-// --------------------------------------------------
-// Haptic feedback
-// --------------------------------------------------
-
-function vibrate(settings, pattern) {
-
-  if (!settings.hapticsEnabled) return;
-
-  if (typeof navigator.vibrate !== "function") {
-
-    return;
-  }
-
-  try {
-
-    navigator.vibrate(pattern);
-
-  } catch {
-
-    // Unsupported vibration must not
-    // interrupt the game.
-  }
-}
-
-// --------------------------------------------------
-// Main application
-// --------------------------------------------------
-
-class RicochetApp {
-
-  constructor() {
-
-    this.settings = loadSettings();
-
-    this.audio = new AudioEngine(
-
-      this.settings
-
+    oscillator.frequency.setValueAtTime(
+      Math.max(1, frequency),
+      start
     );
 
-    this.elements = this.collectElements();
-
-    this.lastInterfaceUpdate = 0;
-
-    this.lastCountdown = null;
-
-    this.announcementUntil = 0;
-
-    this.settingsOpen = false;
-
-    this.lastSnapshot = null;
-
-    this.destroyed = false;
-
-    this.game = createGame(
-
-      this.elements.canvas,
-
-      {
-
-        settings: this.settings,
-
-        onStateChange:
-
-          (state, previous, snapshot) => {
-
-            this.handleStateChange(
-
-              state,
-
-              previous,
-
-              snapshot
-
-            );
-          },
-
-        onUpdate:
-
-          snapshot => {
-
-            this.updateInterface(snapshot);
-          },
-
-        onEvent:
-
-          event => {
-
-            this.handleGameEvent(event);
-          },
-
-        onRoundEnd:
-
-          result => {
-
-            this.handleRoundEnd(result);
-          },
-
-        onMatchEnd:
-
-          result => {
-
-            this.handleMatchEnd(result);
-          },
-
-        onModeChange:
-
-          () => {
-
-            this.updateControlMode();
-          },
-
-        onError:
-
-          error => {
-
-            this.handleError(error);
-          }
-
-      }
-
+    oscillator.frequency.exponentialRampToValueAtTime(
+      Math.max(1, endFrequency),
+      end
     );
 
-    this.game.updateSettings(this.settings);
-
-    this.bindEvents();
-
-    this.applySettingsToInterface();
-
-    this.updateControlMode();
-
-    this.updateInterface(
-
-      this.game.getSnapshot(),
-
-      true
-
+    envelope.gain.setValueAtTime(
+      0.0001,
+      start
     );
 
-    this.showMenu();
-  }
+    envelope.gain.exponentialRampToValueAtTime(
+      Math.max(0.0001, gain),
 
-  // ------------------------------------------------
-  // Interface element collection
-  // ------------------------------------------------
+      start + Math.min(
+        0.008,
+        duration / 3
+      )
+    );
 
-  collectElements() {
+    envelope.gain.exponentialRampToValueAtTime(
+      0.0001,
+      end
+    );
 
-    return {
+    oscillator.connect(envelope);
 
-      app: requireElement("app"),
+    envelope.connect(this.master);
 
-      canvas: requireElement("game-canvas"),
+    oscillator.start(start);
 
-      roundDisplay:
+    oscillator.stop(end + 0.01);
 
-        requireElement("round-display"),
+    oscillator.onended = () => {
+      oscillator.disconnect();
 
-      timerDisplay:
-
-        requireElement("timer-display"),
-
-      pauseButton:
-
-        requireElement("pause-button"),
-
-      scoreboard:
-
-        requireElement("scoreboard"),
-
-      scores:
-
-        CONFIG.players.map(
-
-          player => requireElement(
-
-            `score-${player.id}`
-
-          )
-
-        ),
-
-      arenaName:
-
-        requireElement("arena-name"),
-
-      announcement:
-
-        requireElement("game-announcement"),
-
-      countdown:
-
-        requireElement("countdown"),
-
-      playerStatus:
-
-        requireElement("player-status"),
-
-      movementStatus:
-
-        requireElement("movement-status"),
-
-      movementMeter:
-
-        requireElement("movement-meter"),
-
-      ammoMeter:
-
-        requireElement("ammo-meter"),
-
-      ammoCount:
-
-        requireElement("ammo-count"),
-
-      moveButton:
-
-        document.getElementById("move-button"),
-
-      fireButton:
-
-        requireElement("fire-button"),
-
-      powerupButton:
-
-        requireElement("powerup-button"),
-
-      powerupSymbol:
-
-        requireElement("powerup-symbol"),
-
-      powerupName:
-
-        requireElement("powerup-name"),
-
-      controlHint:
-
-        requireElement("control-hint"),
-
-      menuOverlay:
-
-        requireElement("menu-overlay"),
-
-      startButton:
-
-        requireElement("start-button"),
-
-      practiceButton:
-
-        requireElement("practice-button"),
-
-      settingsButton:
-
-        requireElement("settings-button"),
-
-      pauseOverlay:
-
-        requireElement("pause-overlay"),
-
-      resumeButton:
-
-        requireElement("resume-button"),
-
-      restartButton:
-
-        requireElement("restart-button"),
-
-      quitButton:
-
-        requireElement("quit-button"),
-
-      resultsOverlay:
-
-        requireElement("results-overlay"),
-
-      resultsTitle:
-
-        requireElement("results-title"),
-
-      resultsContent:
-
-        requireElement("results-content"),
-
-      continueButton:
-
-        requireElement("continue-button"),
-
-      settingsOverlay:
-
-        requireElement("settings-overlay"),
-
-      difficultySelect:
-
-        requireElement("difficulty-select"),
-
-      soundToggle:
-
-        requireElement("sound-toggle"),
-
-      hapticsToggle:
-
-        requireElement("haptics-toggle"),
-
-      trajectoryToggle:
-
-        requireElement("trajectory-toggle"),
-
-      settingsBackButton:
-
-        requireElement("settings-back-button")
-
+      envelope.disconnect();
     };
   }
 
-  // ------------------------------------------------
-  // Event registration
-  // ------------------------------------------------
-
-  bindEvents() {
-
-    const e = this.elements;
-
-    this.game.bindControlButtons({
-
-      moveButton: null,
-
-      fireButton: e.fireButton,
-
-      powerupButton: e.powerupButton
-
-    });
-
-    document.addEventListener(
-
-      "pointerdown",
-
-      () => {
-
-        this.audio.unlock();
-      },
-
-      { passive: true }
-
-    );
-
-    e.startButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.startCompetition(false);
-      }
-
-    );
-
-    e.practiceButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.startCompetition(true);
-      }
-
-    );
-
-    e.pauseButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.game.togglePause();
-      }
-
-    );
-
-    e.resumeButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.game.resume();
-      }
-
-    );
-
-    e.restartButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.restartCompetition();
-      }
-
-    );
-
-    e.quitButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.game.quitMatch();
-      }
-
-    );
-
-    e.continueButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.game.quitMatch();
-      }
-
-    );
-
-    e.settingsButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.openSettings();
-      }
-
-    );
-
-    e.settingsBackButton.addEventListener(
-
-      "click",
-
-      () => {
-
-        this.closeSettings();
-      }
-
-    );
-
-    const settingsInputs = [
-
-      e.difficultySelect,
-
-      e.soundToggle,
-
-      e.hapticsToggle,
-
-      e.trajectoryToggle
-
-    ];
-
-    for (const input of settingsInputs) {
-
-      input.addEventListener(
-
-        "change",
-
-        () => {
-
-          this.readInterfaceSettings();
-        }
-
-      );
+  noise({
+    duration = 0.05,
+    gain = 0.08,
+    frequency = 1200
+  } = {}) {
+    if (
+      !this.canPlay() ||
+      !this.noiseBuffer
+    ) {
+      return;
     }
 
-    document.addEventListener(
+    const context = this.context;
 
-      "keydown",
+    const start = context.currentTime;
 
-      event => {
+    const source =
+      context.createBufferSource();
 
-        if (event.key !== "Escape") return;
+    const filter =
+      context.createBiquadFilter();
 
-        if (this.settingsOpen) {
+    const envelope =
+      context.createGain();
 
-          this.closeSettings();
+    source.buffer =
+      this.noiseBuffer;
 
-        } else {
+    filter.type = "lowpass";
 
-          this.game.togglePause();
-        }
-      }
+    filter.frequency.value =
+      frequency;
 
+    envelope.gain.setValueAtTime(
+      gain,
+      start
     );
 
-    window.addEventListener(
+    envelope.gain.exponentialRampToValueAtTime(
+      0.0001,
 
-      "pagehide",
-
-      () => {
-
-        saveSettings(this.settings);
-
-        const state =
-
-          this.game.getSnapshot().state;
-
-        if (
-
-          state === GAME_STATES.PLAYING ||
-
-          state === GAME_STATES.SUDDEN_DEATH ||
-
-          state === GAME_STATES.COUNTDOWN
-
-        ) {
-
-          this.game.togglePause();
-        }
-      }
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Competition management
-  // ------------------------------------------------
-
-  startCompetition(practice = false) {
-
-    this.audio.unlock();
-
-    this.settingsOpen = false;
-
-    this.clearAnnouncement();
-
-    this.lastCountdown = null;
-
-    this.hideOverlays();
-
-    this.game.startMatch({
-
-      practice
-
-    });
-  }
-
-  restartCompetition() {
-
-    this.audio.unlock();
-
-    this.clearAnnouncement();
-
-    this.lastCountdown = null;
-
-    this.hideOverlays();
-
-    // Restart the current competition
-    // using its existing arena selection.
-
-    this.game.restartMatch();
-  }
-
-  // ------------------------------------------------
-  // Overlay management
-  // ------------------------------------------------
-
-  hideOverlays() {
-
-    const e = this.elements;
-
-    setVisible(e.menuOverlay, false);
-
-    setVisible(e.pauseOverlay, false);
-
-    setVisible(e.resultsOverlay, false);
-
-    setVisible(e.settingsOverlay, false);
-  }
-
-  showMenu() {
-
-    this.settingsOpen = false;
-
-    this.hideOverlays();
-
-    this.clearAnnouncement();
-
-    setVisible(
-
-      this.elements.menuOverlay,
-
-      true
-
-    );
-  }
-
-  openSettings() {
-
-    this.settingsOpen = true;
-
-    this.hideOverlays();
-
-    this.applySettingsToInterface();
-
-    setVisible(
-
-      this.elements.settingsOverlay,
-
-      true
-
-    );
-  }
-
-  closeSettings() {
-
-    this.readInterfaceSettings();
-
-    this.settingsOpen = false;
-
-    this.showMenu();
-  }
-
-  // ------------------------------------------------
-  // Settings integration
-  // ------------------------------------------------
-
-  applySettingsToInterface() {
-
-    const e = this.elements;
-
-    e.difficultySelect.value =
-
-      this.settings.difficulty;
-
-    e.soundToggle.checked =
-
-      this.settings.soundEnabled;
-
-    e.hapticsToggle.checked =
-
-      this.settings.hapticsEnabled;
-
-    e.trajectoryToggle.checked =
-
-      this.settings.trajectoryEnabled;
-  }
-
-  readInterfaceSettings() {
-
-    const e = this.elements;
-
-    this.settings = validateSettings({
-
-      ...this.settings,
-
-      difficulty:
-
-        e.difficultySelect.value,
-
-      soundEnabled:
-
-        e.soundToggle.checked,
-
-      hapticsEnabled:
-
-        e.hapticsToggle.checked,
-
-      trajectoryEnabled:
-
-        e.trajectoryToggle.checked
-
-    });
-
-    this.game.updateSettings(
-
-      this.settings
-
+      start + duration
     );
 
-    this.audio.updateSettings(
+    source.connect(filter);
 
-      this.settings
+    filter.connect(envelope);
 
-    );
+    envelope.connect(this.master);
 
-    if (this.settings.soundEnabled) {
+    source.start(start);
 
-      this.audio.unlock();
-    }
+    source.stop(start + duration);
 
-    saveSettings(this.settings);
+    source.onended = () => {
+      source.disconnect();
+
+      filter.disconnect();
+
+      envelope.disconnect();
+    };
   }
 
-  // ------------------------------------------------
-  // Game state transitions
-  // ------------------------------------------------
+  play(name, intensity = 1) {
+    if (!this.canPlay()) return;
 
-  handleStateChange(
-    state,
-    previous,
-    snapshot
-  ) {
-
-    this.hideOverlays();
-
-    switch (state) {
-
-      case GAME_STATES.MENU:
-
-        this.showMenu();
-
-        break;
-
-      case GAME_STATES.COUNTDOWN:
-
-        this.lastCountdown = null;
-
-        this.clearAnnouncement();
-
-        break;
-
-      case GAME_STATES.PLAYING:
-
-        if (
-
-          previous === GAME_STATES.COUNTDOWN
-
-        ) {
-
-          this.announce("GO!", 650);
-        }
-
-        break;
-
-      case GAME_STATES.SUDDEN_DEATH:
-
-        if (
-
-          previous !== GAME_STATES.PAUSED
-
-        ) {
-
-          this.announce(
-
-            "SUDDEN DEATH",
-
-            1800
-
-          );
-        }
-
-        break;
-
-      case GAME_STATES.ROUND_END:
-
-        this.clearAnnouncement();
-
-        break;
-
-      case GAME_STATES.PAUSED:
-
-        setVisible(
-
-          this.elements.pauseOverlay,
-
-          true
-
-        );
-
-        break;
-
-      case GAME_STATES.MATCH_END:
-
-        this.clearAnnouncement();
-
-        if (snapshot?.lastMatchResult) {
-
-          this.showResults(
-
-            snapshot.lastMatchResult
-
-          );
-        }
-
-        break;
-    }
-
-    if (snapshot) {
-
-      this.updateInterface(
-
-        snapshot,
-
-        true
-
-      );
-    }
-  }
-
-  // ------------------------------------------------
-  // Direct control interface
-  // ------------------------------------------------
-
-  updateControlMode() {
-
-    const e = this.elements;
-
-    if (e.moveButton) {
-
-      e.moveButton.hidden = true;
-
-      e.moveButton.disabled = true;
-    }
-
-    e.fireButton.classList.remove(
-
-      "active"
-
+    const strength = clamp(
+      intensity,
+      0.2,
+      1.5
     );
 
-    e.fireButton.removeAttribute(
+    switch (name) {
 
-      "aria-pressed"
-
-    );
-
-    setText(
-
-      e.controlHint,
-
-      "Pull back to move and aim. Tap FIRE to shoot."
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Temporary announcements
-  // ------------------------------------------------
-
-  announce(message, duration = 1500) {
-
-    setText(
-
-      this.elements.announcement,
-
-      message
-
-    );
-
-    setVisible(
-
-      this.elements.announcement,
-
-      true
-
-    );
-
-    this.announcementUntil =
-
-      performance.now() + duration;
-  }
-
-  clearAnnouncement() {
-
-    this.announcementUntil = 0;
-
-    setVisible(
-
-      this.elements.announcement,
-
-      false
-
-    );
-
-    setText(
-
-      this.elements.announcement,
-
-      ""
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Gameplay event handling
-  // ------------------------------------------------
-
-  handleGameEvent(event) {
-
-    if (!event) return;
-
-    this.audio.playEvent(event);
-
-    const humanId =
-
-      CONFIG.players.find(
-
-        player => player.human
-
-      )?.id ?? 0;
-
-    const isHuman =
-
-      event.playerId === humanId;
-
-    switch (event.type) {
-
-      case "launch":
-
-        if (isHuman) {
-
-          vibrate(this.settings, 8);
-        }
-
+      case "button":
+        this.tone({
+          frequency: 520,
+          endFrequency: 420,
+          duration: 0.045,
+          gain: 0.08,
+          type: "triangle"
+        });
         break;
 
       case "fire":
+        if (
+          !this.throttle("fire", 45)
+        ) return;
 
-        if (isHuman) {
+        this.tone({
+          frequency: 620,
+          endFrequency: 190,
+          duration: 0.055,
+          gain: 0.12 * strength,
+          type: "triangle"
+        });
+        break;
 
-          vibrate(this.settings, 10);
-        }
+      case "hit":
+        if (
+          !this.throttle("hit", 45)
+        ) return;
 
+        this.tone({
+          frequency: 180,
+          endFrequency: 65,
+          duration: 0.09,
+          gain: 0.17 * strength,
+          type: "triangle"
+        });
+
+        this.noise({
+          duration: 0.04,
+          gain: 0.05 * strength,
+          frequency: 1000
+        });
         break;
 
       case "collision":
-
         if (
+          !this.throttle(
+            "collision",
+            75
+          )
+        ) return;
 
-          event.playerA === humanId ||
-
-          event.playerB === humanId
-
-        ) {
-
-          vibrate(this.settings, 15);
-        }
-
+        this.tone({
+          frequency: 140,
+          endFrequency: 55,
+          duration: 0.07,
+          gain: 0.10 * strength
+        });
         break;
 
-      case "projectileHit":
+      case "ricochet":
+        if (
+          !this.throttle(
+            "ricochet",
+            45
+          )
+        ) return;
 
-        if (isHuman) {
-
-          vibrate(this.settings, 20);
-        }
-
+        this.tone({
+          frequency: 1250,
+          endFrequency: 700,
+          duration: 0.045,
+          gain: 0.055 * strength
+        });
         break;
 
-      case "elimination":
+      case "bankShot":
+        this.tone({
+          frequency: 740,
+          duration: 0.07,
+          gain: 0.12,
+          type: "triangle"
+        });
 
-        if (isHuman) {
-
-          vibrate(
-
-            this.settings,
-
-            [35, 25, 35]
-
-          );
-
-          this.announce(
-
-            "ELIMINATED — SPECTATING",
-
-            2000
-
-          );
-        }
-
+        this.tone({
+          frequency: 1100,
+          duration: 0.10,
+          gain: 0.12,
+          type: "triangle",
+          delay: 0.055
+        });
         break;
 
-      case "powerupIncoming":
+      case "knockout":
+        this.tone({
+          frequency: 220,
+          endFrequency: 40,
+          duration: 0.22,
+          gain: 0.20,
+          type: "triangle"
+        });
 
-        this.announce(
+        this.noise({
+          duration: 0.12,
+          gain: 0.10,
+          frequency: 500
+        });
+        break;
 
-          "POWER-UP INCOMING",
+      case "countdown":
+        this.tone({
+          frequency: 440,
+          duration: 0.09,
+          gain: 0.13
+        });
+        break;
 
-          1800
+      case "go":
+        this.tone({
+          frequency: 880,
+          endFrequency: 1100,
+          duration: 0.16,
+          gain: 0.15,
+          type: "triangle"
+        });
+        break;
 
+      case "warning":
+        this.tone({
+          frequency: 300,
+          duration: 0.13,
+          gain: 0.12,
+          type: "triangle"
+        });
+
+        this.tone({
+          frequency: 300,
+          duration: 0.13,
+          gain: 0.12,
+          type: "triangle",
+          delay: 0.19
+        });
+        break;
+
+      case "powerup":
+        [523, 659, 784].forEach(
+          (frequency, index) => {
+            this.tone({
+              frequency,
+              duration: 0.11,
+              gain: 0.11,
+              type: "triangle",
+              delay: index * 0.065
+            });
+          }
         );
-
         break;
 
-      case "powerupCollected":
+      case "blast":
+        this.tone({
+          frequency: 100,
+          endFrequency: 30,
+          duration: 0.25,
+          gain: 0.22,
+          type: "triangle"
+        });
 
-        if (isHuman) {
-
-          const definition =
-
-            CONFIG.powerups.types[
-
-              event.powerup
-
-            ];
-
-          this.announce(
-
-            `${definition?.name ?? "POWER-UP"} READY`,
-
-            1500
-
-          );
-
-          vibrate(
-
-            this.settings,
-
-            [15, 30, 15]
-
-          );
-        }
-
+        this.noise({
+          duration: 0.15,
+          gain: 0.12,
+          frequency: 600
+        });
         break;
 
-      case "powerupActivated":
-
-        if (isHuman) {
-
-          const definition =
-
-            CONFIG.powerups.types[
-
-              event.powerup
-
-            ];
-
-          this.announce(
-
-            `${definition?.name ?? "POWER-UP"} ACTIVATED`,
-
-            1000
-
-          );
-        }
-
+      case "shield":
+        this.tone({
+          frequency: 900,
+          endFrequency: 450,
+          duration: 0.12,
+          gain: 0.13
+        });
         break;
 
-      case "capsuleLost":
-
-        if (event.reason !== "expired") {
-
-          this.announce(
-
-            "POWER-UP LOST",
-
-            1000
-
-          );
-        }
-
-        break;
-    }
-  }
-
-  handleRoundEnd(result) {
-
-    if (!result) return;
-
-    this.updateInterface(
-
-      this.game.getSnapshot(),
-
-      true
-
-    );
-  }
-
-  handleMatchEnd(result) {
-
-    if (!result) return;
-
-    this.showResults(result);
-  }
-
-  // ------------------------------------------------
-  // Competition scoreboard
-  // ------------------------------------------------
-
-  updateScoreboard(players = []) {
-
-    for (const player of players) {
-
-      const element =
-
-        this.elements.scores[player.id];
-
-      if (!element) continue;
-
-      setText(
-
-        element,
-
-        player.score ?? 0
-
-      );
-
-      const card = element.closest(
-
-        ".player-score"
-
-      );
-
-      if (card) {
-
-        card.classList.toggle(
-
-          "eliminated",
-
-          !player.alive
-
+      case "victory":
+        [523, 659, 784, 1047].forEach(
+          (frequency, index) => {
+            this.tone({
+              frequency,
+              duration: 0.19,
+              gain: 0.13,
+              type: "triangle",
+              delay: index * 0.10
+            });
+          }
         );
-      }
+        break;
+
+      case "defeat":
+        [440, 349, 262].forEach(
+          (frequency, index) => {
+            this.tone({
+              frequency,
+              duration: 0.16,
+              gain: 0.09,
+              type: "triangle",
+              delay: index * 0.10
+            });
+          }
+        );
+        break;
+
+      default:
+        break;
     }
-  }
-
-  // ------------------------------------------------
-  // Movement recharge indicator
-  // ------------------------------------------------
-
-  updateMovement(human, active) {
-
-    const e = this.elements;
-
-    const alive = Boolean(human?.alive);
-
-    const charge = clamp(
-
-      human?.movementCharge ?? 0,
-
-      0,
-
-      1
-
-    );
-
-    e.movementMeter.value =
-
-      alive ? charge * 100 : 0;
-
-    const status = e.movementStatus;
-
-    status.classList.remove(
-
-      "ready",
-
-      "recharging",
-
-      "eliminated"
-
-    );
-
-    if (!alive) {
-
-      setText(status, "OUT");
-
-      status.classList.add(
-
-        "eliminated"
-
-      );
-
-    } else if (!active) {
-
-      setText(status, "STANDBY");
-
-    } else if (human.movementReady) {
-
-      setText(status, "READY");
-
-      status.classList.add("ready");
-
-    } else {
-
-      setText(
-
-        status,
-
-        `${Math.floor(charge * 100)}%`
-
-      );
-
-      status.classList.add(
-
-        "recharging"
-
-      );
-    }
-  }
-
-  // ------------------------------------------------
-  // Ammunition and firing availability
-  // ------------------------------------------------
-
-  updateAmmunition(human, active) {
-
-    const e = this.elements;
-
-    const maximum =
-
-      human?.maxAmmo ??
-
-      CONFIG.projectile.maxAmmo;
-
-    const ammunition =
-
-      human?.ammo ?? 0;
-
-    e.ammoMeter.max = maximum;
-
-    e.ammoMeter.value = ammunition;
-
-    setText(
-
-      e.ammoCount,
-
-      `${ammunition}/${maximum}`
-
-    );
-
-    const canFire = Boolean(
-
-      active &&
-
-      human?.alive &&
-
-      ammunition > 0 &&
-
-      human.fireReady
-
-    );
-
-    setDisabled(
-
-      e.fireButton,
-
-      !canFire
-
-    );
-
-    e.fireButton.classList.toggle(
-
-      "recharging",
-
-      Boolean(
-
-        active &&
-
-        human?.alive &&
-
-        !human.fireReady
-
-      )
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Power-up button
-  // ------------------------------------------------
-
-  updatePowerup(human, active) {
-
-    const e = this.elements;
-
-    const button = e.powerupButton;
-
-    const powerup = human?.powerup;
-
-    button.classList.remove(
-
-      "ready",
-
-      "powerup-active"
-
-    );
-
-    button.style.removeProperty(
-
-      "--powerup-color"
-
-    );
-
-    button.style.removeProperty(
-
-      "color"
-
-    );
-
-    setDisabled(button, true);
-
-    if (
-
-      !human?.alive ||
-
-      !powerup ||
-
-      powerup.state === "empty"
-
-    ) {
-
-      setText(
-
-        e.powerupSymbol,
-
-        "—"
-
-      );
-
-      setText(
-
-        e.powerupName,
-
-        "POWER-UP"
-
-      );
-
-      return;
-    }
-
-    const definition =
-
-      CONFIG.powerups.types[powerup.type];
-
-    const color =
-
-      powerup.color ??
-
-      definition?.color ??
-
-      CONFIG.rendering.text;
-
-    button.style.setProperty(
-
-      "--powerup-color",
-
-      color
-
-    );
-
-    setText(
-
-      e.powerupSymbol,
-
-      powerup.symbol ??
-
-      definition?.symbol ??
-
-      "?"
-
-    );
-
-    const name =
-
-      powerup.name ??
-
-      definition?.name ??
-
-      "POWER-UP";
-
-    if (powerup.state === "ready") {
-
-      button.classList.add("ready");
-
-      setText(
-
-        e.powerupName,
-
-        name
-
-      );
-
-      setDisabled(
-
-        button,
-
-        !active ||
-
-        !powerup.canActivate
-
-      );
-
-      return;
-    }
-
-    if (powerup.state === "active") {
-
-      button.classList.add(
-
-        "powerup-active"
-
-      );
-
-      const remaining = Math.max(
-
-        0,
-
-        Math.ceil(powerup.remaining ?? 0)
-
-      );
-
-      setText(
-
-        e.powerupName,
-
-        `${name} ${remaining}s`
-
-      );
-    }
-  }
-
-  // ------------------------------------------------
-  // Main interface update
-  // ------------------------------------------------
-
-  updateInterface(
-    snapshot,
-    force = false
-  ) {
-
-    if (!snapshot || this.destroyed) {
-
-      return;
-    }
-
-    const now = performance.now();
-
-    this.lastSnapshot = snapshot;
-
-    // Canvas rendering remains independent.
-    // DOM updates are limited to about 30 FPS.
-
-    if (
-
-      !force &&
-
-      now - this.lastInterfaceUpdate < 33
-
-    ) {
-
-      return;
-    }
-
-    this.lastInterfaceUpdate = now;
-
-    const e = this.elements;
-
-    const state = snapshot.state;
-
-    const active =
-
-      state === GAME_STATES.PLAYING ||
-
-      state === GAME_STATES.SUDDEN_DEATH;
-
-    const countdown =
-
-      state === GAME_STATES.COUNTDOWN;
-
-    const pausable =
-
-      active || countdown;
-
-    const round = Math.max(
-
-      1,
-
-      snapshot.round ?? 1
-
-    );
-
-    const totalRounds =
-
-      snapshot.totalRounds ??
-
-      CONFIG.match.rounds;
-
-    setText(
-
-      e.roundDisplay,
-
-      snapshot.practice
-
-        ? "PRACTICE"
-
-        : `ROUND ${round} / ${totalRounds}`
-
-    );
-
-    setText(
-
-      e.timerDisplay,
-
-      formatTime(
-
-        snapshot.timeRemaining ??
-
-        CONFIG.match.roundDuration
-
-      )
-
-    );
-
-    e.timerDisplay.classList.toggle(
-
-      "urgent",
-
-      active &&
-
-      snapshot.timeRemaining <= 10
-
-    );
-
-    e.timerDisplay.classList.toggle(
-
-      "sudden-death",
-
-      state === GAME_STATES.SUDDEN_DEATH
-
-    );
-
-    setDisabled(
-
-      e.pauseButton,
-
-      !pausable
-
-    );
-
-    const arenaName =
-
-      typeof snapshot.arena === "string"
-
-        ? snapshot.arena
-
-        : snapshot.arena?.name;
-
-    setText(
-
-      e.arenaName,
-
-      arenaName ?? ""
-
-    );
-
-    this.updateScoreboard(
-
-      snapshot.players ?? []
-
-    );
-
-    const human = snapshot.human;
-
-    this.updateMovement(
-
-      human,
-
-      active
-
-    );
-
-    this.updateAmmunition(
-
-      human,
-
-      active
-
-    );
-
-    this.updatePowerup(
-
-      human,
-
-      active
-
-    );
-
-    // The renderer owns the visual countdown.
-
-    setVisible(e.countdown, false);
-
-    if (countdown) {
-
-      const value = Math.max(
-
-        1,
-
-        Math.ceil(snapshot.countdown ?? 3)
-
-      );
-
-      if (value !== this.lastCountdown) {
-
-        this.lastCountdown = value;
-
-        this.audio.countdown();
-      }
-
-    } else {
-
-      this.lastCountdown = null;
-    }
-
-    if (
-
-      active &&
-
-      human &&
-
-      !human.alive
-
-    ) {
-
-      setText(
-
-        e.controlHint,
-
-        "ELIMINATED — SPECTATING"
-
-      );
-
-    } else if (countdown) {
-
-      setText(
-
-        e.controlHint,
-
-        "Get ready."
-
-      );
-
-    } else {
-
-      setText(
-
-        e.controlHint,
-
-        "Pull back to move and aim. Tap FIRE to shoot."
-
-      );
-    }
-
-    if (
-
-      this.announcementUntil > 0 &&
-
-      now >= this.announcementUntil
-
-    ) {
-
-      this.clearAnnouncement();
-    }
-  }
-
-  // ------------------------------------------------
-  // Competition results
-  // ------------------------------------------------
-
-  showResults(result) {
-
-    if (!result) return;
-
-    const e = this.elements;
-
-    this.hideOverlays();
-
-    let title = "COMPETITION COMPLETE";
-
-    if (result.practice) {
-
-      title = "PRACTICE COMPLETE";
-
-    } else if (result.humanWon) {
-
-      title =
-
-        result.winners?.length > 1
-
-          ? "DRAW"
-
-          : "VICTORY";
-
-    } else if (result.humanRank) {
-
-      title =
-
-        `${ordinal(result.humanRank)} PLACE`;
-    }
-
-    setText(
-
-      e.resultsTitle,
-
-      title
-
-    );
-
-    e.resultsContent.replaceChildren();
-
-    const standings =
-
-      result.standings ?? [];
-
-    for (const standing of standings) {
-
-      const row =
-
-        document.createElement("div");
-
-      row.className = "result-row";
-
-      const identity = CONFIG.players.find(
-
-        player => player.id === standing.id
-
-      );
-
-      const human =
-
-        standing.human ??
-
-        identity?.human ??
-
-        false;
-
-      if (human) {
-
-        row.classList.add("human");
-      }
-
-      const rank =
-
-        document.createElement("span");
-
-      rank.className = "result-rank";
-
-      rank.textContent =
-
-        ordinal(standing.rank ?? 1);
-
-      const name =
-
-        document.createElement("span");
-
-      name.className = "result-name";
-
-      name.textContent =
-
-        standing.name ??
-
-        identity?.name ??
-
-        "PLAYER";
-
-      name.style.color =
-
-        standing.color ??
-
-        identity?.color ??
-
-        CONFIG.rendering.text;
-
-      const points =
-
-        document.createElement("span");
-
-      points.className = "result-points";
-
-      points.textContent =
-
-        `${standing.score ?? standing.points ?? 0} PTS`;
-
-      row.append(
-
-        rank,
-
-        name,
-
-        points
-
-      );
-
-      e.resultsContent.appendChild(row);
-    }
-
-    setVisible(
-
-      e.resultsOverlay,
-
-      true
-
-    );
-  }
-
-  // ------------------------------------------------
-  // Error handling
-  // ------------------------------------------------
-
-  handleError(error) {
-
-    console.error(
-
-      "RICOCHET application error:",
-
-      error
-
-    );
-
-    showFatalError(error);
-  }
-
-  destroy() {
-
-    if (this.destroyed) return;
-
-    this.destroyed = true;
-
-    saveSettings(this.settings);
-
-    this.game?.destroy();
-
-    this.audio?.destroy();
   }
 }
 
-// --------------------------------------------------
-// Fatal error display
-// --------------------------------------------------
+const audio = new AudioEngine();
 
-function showFatalError(error) {
+// ==========================================
+// HAPTIC FEEDBACK
+// ==========================================
+
+function vibrate(pattern = 15) {
+  if (
+    !settings.hapticsEnabled ||
+    typeof navigator.vibrate !==
+      "function"
+  ) {
+    return;
+  }
+
+  const now = performance.now();
+
+  if (now - lastHapticTime < 55) {
+    return;
+  }
+
+  lastHapticTime = now;
+
+  try {
+    navigator.vibrate(pattern);
+
+  } catch {
+    // Unsupported devices simply
+    // omit vibration.
+  }
+}
+
+// ==========================================
+// CONTROL ALIGNMENT
+// ==========================================
+
+function prepareControls() {
+  if (ui.joystick) {
+    ui.joystick.id = "joystick-base";
+
+    ui.joystick.style.touchAction =
+      "none";
+  }
+
+  if (ui.joystickKnob) {
+    ui.joystickKnob.style.margin = "0";
+
+    ui.joystickKnob.style.transform =
+      "translate(-50%, -50%)";
+  }
+
+  if (ui.fireButton) {
+    ui.fireButton.style.touchAction =
+      "none";
+  }
+}
+
+function bindGameControls() {
+  if (!game) return;
+
+  game.bindControlButtons({
+    joystick: ui.joystick,
+
+    joystickBase: ui.joystick,
+
+    joystickKnob: ui.joystickKnob,
+
+    fireButton: ui.fireButton,
+
+    powerupButton: ui.powerupButton
+  });
+
+  // Prevent a long press from opening
+  // the browser's contextual menu.
+
+  bind(
+    ui.controls,
+
+    "contextmenu",
+
+    event => event.preventDefault()
+  );
+
+  // A single press must still fire when
+  // continuous firing is turned off.
+
+  const stopContinuousFire = () => {
+    if (
+      !settings.autoFire &&
+      game?.controls
+    ) {
+      game.controls.fireHeld = false;
+
+      game.controls.keyboardFireHeld =
+        false;
+    }
+  };
+
+  bind(
+    ui.fireButton,
+    "pointerdown",
+    stopContinuousFire
+  );
+
+  document.addEventListener(
+    "keydown",
+
+    stopContinuousFire
+  );
+}
+
+// ==========================================
+// COMBAT ANNOUNCEMENTS
+// ==========================================
+
+function clearAnnouncement() {
+  if (announcementTimeout !== null) {
+    clearTimeout(
+      announcementTimeout
+    );
+
+    announcementTimeout = null;
+  }
+
+  show(ui.announcement, false);
+}
+
+function announce(
+  title,
+  subtitle = "",
+  options = {}
+) {
+  if (
+    !ui.announcement ||
+    fatalError
+  ) {
+    return;
+  }
+
+  clearAnnouncement();
+
+  setText(
+    ui.announcementTitle,
+    title
+  );
+
+  setText(
+    ui.announcementSubtitle,
+    subtitle
+  );
+
+  if (ui.announcementTitle) {
+    ui.announcementTitle.style.color =
+      options.color || "#e5bd55";
+  }
+
+  show(ui.announcement);
+
+  announcementTimeout = setTimeout(
+    () => {
+      show(
+        ui.announcement,
+        false
+      );
+
+      announcementTimeout = null;
+    },
+
+    options.duration ?? 950
+  );
+}
+
+function displayArenaName(name) {
+  if (arenaNameTimeout !== null) {
+    clearTimeout(
+      arenaNameTimeout
+    );
+  }
+
+  setText(
+    ui.arenaName,
+
+    String(name || "").toUpperCase()
+  );
+
+  show(ui.arenaName);
+
+  arenaNameTimeout = setTimeout(
+    () => {
+      show(ui.arenaName, false);
+
+      arenaNameTimeout = null;
+    },
+
+    (
+      CONFIG.interface
+        .arenaNameDuration ?? 1.8
+    ) * 1000
+  );
+}
+
+// ==========================================
+// SCOREBOARD
+// ==========================================
+
+function updateScoreboard(snapshot) {
+  const players =
+    snapshot.players || [];
+
+  const highestScore = Math.max(
+    0,
+
+    ...players.map(
+      player => player.score || 0
+    )
+  );
+
+  for (const card of scoreCards) {
+    const player = players.find(
+      item => item.id === card.id
+    );
+
+    if (
+      !player ||
+      !card.element
+    ) {
+      continue;
+    }
+
+    const element = card.element;
+
+    const score = player.score || 0;
+
+    setText(
+      element.querySelector(
+        ".score-name"
+      ),
+
+      player.name
+    );
+
+    setText(
+      element.querySelector(
+        ".score-value"
+      ),
+
+      score
+    );
+
+    element.style.setProperty(
+      "--player-color",
+
+      player.color
+    );
+
+    element.classList.toggle(
+      "eliminated",
+
+      !player.alive
+    );
+
+    element.classList.toggle(
+      "leader",
+
+      score > 0 &&
+      score === highestScore
+    );
+
+    if (score > card.lastScore) {
+      element.classList.remove(
+        "scored"
+      );
+
+      void element.offsetWidth;
+
+      element.classList.add(
+        "scored"
+      );
+    }
+
+    card.lastScore = score;
+  }
+}
+
+// ==========================================
+// HEADER
+// ==========================================
+
+function updateHeader(snapshot) {
+  const round = Math.max(
+    1,
+    snapshot.round || 1
+  );
+
+  setText(
+    ui.round,
+
+    snapshot.practice
+      ? "PRACTICE"
+      : `ROUND ${round}/${snapshot.totalRounds}`
+  );
+
+  setText(
+    ui.remaining,
+
+    `${snapshot.aliveCount ?? 4} REMAIN`
+  );
+
+  setText(
+    ui.timer,
+
+    formatTime(
+      snapshot.timeRemaining
+    )
+  );
+
+  if (ui.timer) {
+    ui.timer.classList.toggle(
+      "warning",
+
+      Boolean(
+        snapshot.contraction?.warning
+      )
+    );
+
+    ui.timer.classList.toggle(
+      "danger",
+
+      Boolean(
+        snapshot.contraction?.active
+      )
+    );
+  }
+
+  if (ui.pauseButton) {
+    ui.pauseButton.disabled = !(
+      isCombatState(snapshot.state) ||
+      snapshot.state ===
+        GAME_STATES.COUNTDOWN
+    );
+  }
+}
+
+// ==========================================
+// INSTABILITY METER
+// ==========================================
+
+function updateInstability(human) {
+  const maximum =
+    CONFIG.instability.maximumValue;
+
+  const value = clamp(
+    Math.round(
+      human?.instability || 0
+    ),
+
+    0,
+
+    maximum
+  );
+
+  setText(
+    ui.instabilityValue,
+
+    `${value}%`
+  );
+
+  if (ui.instabilityFill) {
+    ui.instabilityFill.style.width =
+      `${value / maximum * 100}%`;
+  }
+
+  if (ui.instabilityMeter) {
+    ui.instabilityMeter.setAttribute(
+      "aria-valuenow",
+
+      String(value)
+    );
+  }
+
+  let condition = "STABLE";
+
+  let severity = "";
 
   if (
-
-    document.getElementById(
-
-      "ricochet-fatal-error"
-
-    )
-
+    value >=
+    CONFIG.instability.criticalThreshold
   ) {
+    condition = "CRITICAL";
+
+    severity = "critical";
+
+  } else if (
+    value >=
+    CONFIG.instability.dangerThreshold
+  ) {
+    condition = "DANGER";
+
+    severity = "danger";
+
+  } else if (
+    value >=
+    CONFIG.instability.warningThreshold
+  ) {
+    condition = "UNSTABLE";
+
+    severity = "warning";
+  }
+
+  if (human && !human.alive) {
+    condition = "OUT";
+
+    severity = "critical";
+  }
+
+  setText(
+    ui.playerCondition,
+
+    condition
+  );
+
+  if (ui.playerStatus) {
+    for (
+      const name of
+      ["warning", "danger", "critical"]
+    ) {
+      ui.playerStatus.classList.toggle(
+        name,
+
+        name === severity
+      );
+    }
+  }
+}
+
+// ==========================================
+// AMMUNITION
+// ==========================================
+
+function updateAmmo(human) {
+  const maximum =
+    human?.maxAmmo ??
+    CONFIG.projectile.maxAmmo;
+
+  const ammo = clamp(
+    Math.floor(human?.ammo ?? maximum),
+
+    0,
+
+    maximum
+  );
+
+  const rechargeInterval =
+    CONFIG.projectile
+      .ammoRechargeInterval || 1;
+
+  const rechargeProgress = clamp(
+    (
+      human?.ammoRecharge || 0
+    ) / rechargeInterval,
+
+    0,
+
+    1
+  );
+
+  for (
+    let index = 0;
+    index < ammoPips.length;
+    index++
+  ) {
+    const pip = ammoPips[index];
+
+    const filled = index < ammo;
+
+    const recharging =
+      !filled &&
+      index === ammo &&
+      ammo < maximum;
+
+    pip.classList.toggle(
+      "filled",
+      filled
+    );
+
+    pip.classList.toggle(
+      "empty",
+      !filled
+    );
+
+    pip.classList.toggle(
+      "recharging",
+      recharging
+    );
+
+    pip.style.setProperty(
+      "--recharge-progress",
+
+      `${rechargeProgress * 100}%`
+    );
+  }
+
+  setText(
+    ui.ammoCount,
+
+    `${ammo}/${maximum}`
+  );
+
+  if (ui.ammoMeter) {
+    ui.ammoMeter.setAttribute(
+      "aria-label",
+
+      `${ammo} of ${maximum} ammunition`
+    );
+  }
+
+  if (ui.fireButton) {
+    ui.fireButton.classList.toggle(
+      "empty",
+
+      ammo === 0
+    );
+
+    ui.fireButton.classList.toggle(
+      "firing",
+
+      Boolean(
+        game?.controls?.fireHeld
+      )
+    );
+  }
+
+  // Do not disable the fire button
+  // while recharging. Holding it
+  // must allow firing to resume.
+}
+
+// ==========================================
+// POWER-UP DISPLAY
+// ==========================================
+
+function updatePowerup(human) {
+  const powerup = human?.powerup;
+
+  const state =
+    powerup?.state || "empty";
+
+  const visible = Boolean(
+    human?.alive &&
+    powerup &&
+    state !== "empty"
+  );
+
+  show(
+    ui.powerupButton,
+    visible
+  );
+
+  show(
+    ui.powerupName,
+    visible
+  );
+
+  if (!visible) {
+    show(ui.powerupTime, false);
+
+    previousPowerupState = "";
 
     return;
   }
 
-  const overlay =
+  const definition =
+    CONFIG.powerups.types[
+      powerup.type
+    ] || {};
 
-    document.createElement("section");
+  const color =
+    powerup.color ||
+    definition.color ||
+    "#e5bd55";
 
-  overlay.id = "ricochet-fatal-error";
+  const name =
+    powerup.name ||
+    definition.name ||
+    "POWER-UP";
 
-  overlay.className = "fatal-error";
+  const symbol =
+    powerup.symbol ||
+    definition.symbol ||
+    "P";
 
-  const title =
+  if (ui.powerupButton) {
+    ui.powerupButton.style.setProperty(
+      "--powerup-color",
 
-    document.createElement("h2");
+      color
+    );
 
-  title.textContent = "GAME ERROR";
+    ui.powerupButton.classList.toggle(
+      "ready",
 
-  const message =
+      state === "ready"
+    );
 
-    document.createElement("p");
+    ui.powerupButton.classList.toggle(
+      "active",
 
-  message.textContent =
+      state === "active"
+    );
 
-    error?.message ??
+    ui.powerupButton.disabled =
+      state !== "ready";
+  }
 
-    "The game could not be initialized.";
+  if (ui.powerupName) {
+    ui.powerupName.style.setProperty(
+      "--powerup-color",
 
-  message.style.color = "#929ca8";
+      color
+    );
+  }
 
-  message.style.fontSize = "13px";
+  setText(
+    ui.powerupSymbol,
 
-  message.style.maxWidth = "340px";
-
-  message.style.overflowWrap = "anywhere";
-
-  const reload =
-
-    document.createElement("button");
-
-  reload.className =
-
-    "menu-button primary-button";
-
-  reload.style.maxWidth = "280px";
-
-  reload.textContent = "RELOAD GAME";
-
-  reload.addEventListener(
-
-    "click",
-
-    () => {
-
-      window.location.reload();
-    }
-
+    symbol
   );
 
-  overlay.append(
+  setText(
+    ui.powerupName,
 
-    title,
-
-    message,
-
-    reload
-
+    name
   );
 
-  document.body.appendChild(overlay);
+  const active =
+    state === "active";
+
+  show(
+    ui.powerupTime,
+
+    active
+  );
+
+  if (active) {
+    setText(
+      ui.powerupTime,
+
+      `${Math.ceil(powerup.remaining || 0)}s`
+    );
+  }
+
+  const progress = active
+    ? clamp(
+        powerup.progress ?? 0,
+
+        0,
+
+        1
+      )
+    : 0;
+
+  if (ui.powerupProgress) {
+    ui.powerupProgress.style.height =
+      `${progress * 100}%`;
+  }
+
+  if (
+    state === "ready" &&
+    previousPowerupState !== "ready"
+  ) {
+    vibrate(25);
+  }
+
+  previousPowerupState = state;
 }
 
-// --------------------------------------------------
-// Application initialization
-// --------------------------------------------------
+// ==========================================
+// CONTRACTION DISPLAY
+// ==========================================
 
-function initialize() {
+function updateContraction(snapshot) {
+  const contraction =
+    snapshot.contraction;
 
-  try {
+  const combat =
+    isCombatState(snapshot.state);
 
-    const app = new RicochetApp();
+  const visible = Boolean(
+    combat &&
+    (
+      contraction?.active ||
+      contraction?.warning
+    )
+  );
 
-    console.info(
+  show(
+    ui.contraction,
 
-      `RICOCHET ${APP_VERSION} initialized.`
+    visible
+  );
 
-    );
+  if (!visible) return;
 
-    if (CONFIG.debug.enabled) {
+  let label = "ARENA CONTRACTING";
 
-      window.ricochet = app;
-    }
+  if (contraction.warning) {
+    label = "CONTRACTION IMMINENT";
 
-  } catch (error) {
+  } else if (
+    contraction.phase === "final"
+  ) {
+    label = "FINAL COLLAPSE";
 
-    console.error(
+  } else if (
+    contraction.phase ===
+    "accelerated"
+  ) {
+    label = "RAPID CONTRACTION";
+  }
 
-      "RICOCHET initialization failed:",
+  setText(
+    ui.contractionLabel,
 
-      error
+    label
+  );
 
-    );
+  ui.contraction?.classList.toggle(
+    "warning",
 
-    showFatalError(error);
+    Boolean(contraction.warning)
+  );
+}
+
+// ==========================================
+// COUNTDOWN
+// ==========================================
+
+function updateCountdown(snapshot) {
+  const countingDown =
+    snapshot.state ===
+    GAME_STATES.COUNTDOWN;
+
+  // The renderer already draws the
+  // countdown. Keep the HTML version
+  // hidden to prevent duplicate text.
+
+  show(ui.countdown, false);
+
+  if (!countingDown) {
+    lastCountdown = null;
+
+    return;
+  }
+
+  const number = Math.max(
+    1,
+
+    Math.ceil(snapshot.countdown)
+  );
+
+  if (number !== lastCountdown) {
+    lastCountdown = number;
+
+    audio.play("countdown");
   }
 }
 
-if (document.readyState === "loading") {
+// ==========================================
+// MAIN INTERFACE UPDATE
+// ==========================================
+
+function updateInterface(snapshot) {
+  if (
+    !snapshot ||
+    fatalError
+  ) {
+    return;
+  }
+
+  latestSnapshot = snapshot;
+
+  const combat =
+    isCombatState(snapshot.state);
+
+  const human = snapshot.human;
+
+  const active = Boolean(
+    combat &&
+    human?.alive
+  );
+
+  updateHeader(snapshot);
+
+  updateScoreboard(snapshot);
+
+  updateInstability(human);
+
+  updateAmmo(human);
+
+  updatePowerup(human);
+
+  updateContraction(snapshot);
+
+  updateCountdown(snapshot);
+
+  ui.controls?.classList.toggle(
+    "disabled",
+
+    !active
+  );
+
+  if (ui.fireButton) {
+    ui.fireButton.disabled =
+      !active;
+  }
+
+  show(
+    ui.spectator,
+
+    combat &&
+    Boolean(human) &&
+    !human.alive
+  );
+
+  if (
+    combat &&
+    snapshot.aliveCount === 2 &&
+    lastAliveCount > 2
+  ) {
+    announce(
+      "FINAL TWO",
+
+      "LAST SURVIVOR WINS",
+
+      {
+        color: "#eef1f4",
+
+        duration: 850
+      }
+    );
+  }
+
+  lastAliveCount =
+    snapshot.aliveCount;
+
+  if (
+    snapshot.round !== lastRound
+  ) {
+    lastRound = snapshot.round;
+
+    previousPowerupState = "";
+
+    knockoutChain = 0;
+
+    lastKnockoutTime = 0;
+  }
+
+  if (
+    !settings.autoFire &&
+    game?.controls
+  ) {
+    game.controls.fireHeld = false;
+
+    game.controls.keyboardFireHeld =
+      false;
+  }
+}
+
+// ==========================================
+// GAME STATE CHANGES
+// ==========================================
+
+function handleStateChange(
+  state,
+  previous,
+  snapshot
+) {
+  if (fatalError) return;
+
+  lastState = state;
+
+  clearAnnouncement();
+
+  switch (state) {
+
+    case GAME_STATES.MENU:
+
+      showOverlay(ui.menu);
+
+      show(ui.arenaName, false);
+
+      show(ui.spectator, false);
+
+      break;
+
+    case GAME_STATES.COUNTDOWN:
+
+      showOverlay(null);
+
+      lastCountdown = null;
+
+      lastAliveCount =
+        CONFIG.match.playerCount;
+
+      displayArenaName(
+        snapshot.arena
+      );
+
+      break;
+
+    case GAME_STATES.PLAYING:
+
+      showOverlay(null);
+
+      if (
+        previous ===
+        GAME_STATES.COUNTDOWN
+      ) {
+        audio.play("go");
+
+        vibrate(15);
+      }
+
+      break;
+
+    case GAME_STATES.SUDDEN_DEATH:
+
+      showOverlay(null);
+
+      if (
+        previous !==
+        GAME_STATES.PAUSED
+      ) {
+        announce(
+          "SUDDEN DEATH",
+
+          "THE ARENA IS CONTRACTING",
+
+          {
+            color: "#df6262",
+
+            duration: 1100
+          }
+        );
+      }
+
+      break;
+
+    case GAME_STATES.ROUND_END:
+
+      showOverlay(null);
+
+      show(ui.spectator, false);
+
+      show(ui.contraction, false);
+
+      break;
+
+    case GAME_STATES.PAUSED:
+
+      showOverlay(ui.pause);
+
+      break;
+
+    case GAME_STATES.MATCH_END:
+
+      renderResults(
+        snapshot.lastMatchResult
+      );
+
+      showOverlay(ui.results);
+
+      break;
+
+    default:
+      break;
+  }
+
+  updateInterface(snapshot);
+}
+
+// ==========================================
+// GAME EVENT HANDLER
+// ==========================================
+
+function handleGameEvent(event) {
+  if (!event || fatalError) return;
+
+  const humanId =
+    latestSnapshot?.human?.id ?? 0;
+
+  const humanInvolved =
+    event.playerId === humanId ||
+    event.attackerId === humanId;
+
+  switch (event.type) {
+
+    case "fire":
+
+      audio.play(
+        "fire",
+
+        event.playerId === humanId
+          ? 1
+          : 0.35
+      );
+
+      break;
+
+    case "projectileHit":
+
+      audio.play(
+        "hit",
+
+        humanInvolved
+          ? 1
+          : 0.55
+      );
+
+      if (humanInvolved) {
+        vibrate(
+          event.playerId === humanId
+            ? 25
+            : 10
+        );
+      }
+
+      break;
+
+    case "collision":
+
+      audio.play(
+        "collision",
+
+        clamp(
+          (event.strength || 50) / 150,
+
+          0.3,
+
+          1.3
+        )
+      );
+
+      break;
+
+    case "wallImpact":
+
+      audio.play(
+        "collision",
+        0.4
+      );
+
+      break;
+
+    case "ricochet":
+
+      audio.play(
+        "ricochet",
+
+        event.playerId === humanId
+          ? 1
+          : 0.4
+      );
+
+      break;
+
+    case "bankShot":
+
+    case "doubleRicochet": {
+
+      if (
+        event.playerId !== humanId
+      ) {
+        break;
+      }
+
+      const now = performance.now();
+
+      if (
+        now - lastBankAnnouncement <
+        750
+      ) {
+        break;
+      }
+
+      lastBankAnnouncement = now;
+
+      audio.play("bankShot");
+
+      announce(
+        event.type === "doubleRicochet"
+          ? "DOUBLE RICOCHET"
+          : "BANK SHOT",
+
+        "BONUS KNOCKBACK"
+      );
+
+      vibrate(20);
+
+      break;
+    }
+
+    case "elimination": {
+
+      audio.play("knockout");
+
+      if (
+        event.playerId === humanId
+      ) {
+        vibrate([40, 30, 40]);
+
+        announce(
+          "KNOCKED OUT",
+
+          "WATCH THE REMAINING COMPETITORS",
+
+          {
+            color: "#df6262",
+
+            duration: 1100
+          }
+        );
+
+      } else if (
+        event.attackerId === humanId
+      ) {
+        const now = performance.now();
+
+        if (
+          now - lastKnockoutTime <
+          1000
+        ) {
+          knockoutChain++;
+
+        } else {
+          knockoutChain = 1;
+        }
+
+        lastKnockoutTime = now;
+
+        announce(
+          knockoutChain > 1
+            ? "DOUBLE KNOCKOUT"
+            : "KNOCKOUT",
+
+          "",
+
+          {
+            duration: 1000
+          }
+        );
+
+        vibrate(35);
+      }
+
+      break;
+    }
+
+    case "powerupWarning":
+
+    case "powerupIncoming":
+
+    case "capsuleWarning":
+
+      announce(
+        "POWER-UP INCOMING",
+
+        "CONTEST THE DROP",
+
+        {
+          color: "#e5bd55",
+
+          duration: 1000
+        }
+      );
+
+      audio.play("warning");
+
+      break;
+
+    case "powerupCollected":
+
+      audio.play(
+        "powerup"
+      );
+
+      if (
+        event.playerId === humanId
+      ) {
+        const definition =
+          CONFIG.powerups.types[
+            event.powerup
+          ];
+
+        announce(
+          definition?.name ||
+            "POWER-UP COLLECTED",
+
+          "TAP TO ACTIVATE",
+
+          {
+            color:
+              definition?.color ||
+              "#e5bd55"
+          }
+        );
+      }
+
+      break;
+
+    case "powerupActivated":
+
+      audio.play("powerup");
+
+      if (
+        event.playerId === humanId
+      ) {
+        const definition =
+          CONFIG.powerups.types[
+            event.powerup
+          ];
+
+        announce(
+          definition?.name ||
+            "POWER-UP ACTIVE",
+
+          "",
+
+          {
+            color:
+              definition?.color ||
+              "#e5bd55"
+          }
+        );
+      }
+
+      break;
+
+    case "blast":
+
+      audio.play("blast");
+
+      if (humanInvolved) {
+        vibrate(45);
+      }
+
+      break;
+
+    case "shield":
+
+      audio.play("shield");
+
+      break;
+
+    case "contractionWarning":
+
+      audio.play("warning");
+
+      vibrate(20);
+
+      break;
+
+    case "contractionPhase":
+
+      if (event.phase === "final") {
+        audio.play("warning");
+
+        announce(
+          "FINAL COLLAPSE",
+
+          "KEEP MOVING",
+
+          {
+            color: "#df6262"
+          }
+        );
+      }
+
+      break;
+
+    default:
+      break;
+  }
+}
+
+// ==========================================
+// ROUND RESULTS
+// ==========================================
+
+function handleRoundEnd(result) {
+  if (!result) return;
+
+  const human =
+    result.placements?.find(
+      player => player.human
+    );
+
+  if (
+    human?.placement === 1 &&
+    !result.draw
+  ) {
+    audio.play("victory");
+
+    vibrate([25, 30, 25]);
+
+  } else if (!result.draw) {
+    audio.play("defeat");
+  }
+
+  // Round placement is drawn by the
+  // renderer. No blocking overlay.
+}
+
+// ==========================================
+// MATCH RESULTS
+// ==========================================
+
+function renderResults(result) {
+  if (!result) return;
+
+  let title = "COMPETITION COMPLETE";
+
+  if (result.humanWon) {
+    title = "VICTORY";
+
+  } else if (result.humanTied) {
+    title = "TIED FOR FIRST";
+
+  } else if (
+    result.humanRank
+  ) {
+    title =
+      `${formatPlacement(result.humanRank)} PLACE`;
+  }
+
+  setText(
+    ui.resultsTitle,
+
+    title
+  );
+
+  ui.resultsTitle?.classList.toggle(
+    "victory",
+
+    Boolean(result.humanWon)
+  );
+
+  setText(
+    ui.resultsEyebrow,
+
+    result.practice
+      ? "PRACTICE COMPLETE"
+      : "COMPETITION COMPLETE"
+  );
+
+  const roundLabel =
+    result.rounds === 1
+      ? "ROUND"
+      : "ROUNDS";
+
+  setText(
+    ui.resultsSubtitle,
+
+    `${String(result.arena || "").toUpperCase()} · ${result.rounds} ${roundLabel}`
+  );
+
+  if (ui.resultsContent) {
+    ui.resultsContent.replaceChildren();
+
+    for (
+      const player of
+      result.standings || []
+    ) {
+      const row = createElement(
+        "div",
+
+        "result-row"
+      );
+
+      row.style.setProperty(
+        "--player-color",
+
+        player.color
+      );
+
+      row.classList.toggle(
+        "human",
+
+        Boolean(player.human)
+      );
+
+      row.classList.toggle(
+        "winner",
+
+        player.rank === 1
+      );
+
+      row.append(
+        createElement(
+          "span",
+
+          "result-rank",
+
+          `#${player.rank}`
+        ),
+
+        createElement(
+          "span",
+
+          "result-name",
+
+          player.name
+        ),
+
+        createElement(
+          "span",
+
+          "result-score",
+
+          player.score
+        ),
+
+        createElement(
+          "span",
+
+          "result-wins",
+
+          `${player.wins}W`
+        )
+      );
+
+      ui.resultsContent.append(row);
+    }
+  }
+
+  if (ui.roundHistory) {
+    ui.roundHistory.replaceChildren();
+
+    for (
+      const round of
+      result.roundResults || []
+    ) {
+      const human =
+        round.placements?.find(
+          player => player.human
+        );
+
+      const item = createElement(
+        "div",
+
+        "round-history-item"
+      );
+
+      item.classList.toggle(
+        "won",
+
+        human?.placement === 1
+      );
+
+      item.append(
+        createElement(
+          "span",
+
+          "",
+
+          `R${round.round}`
+        ),
+
+        createElement(
+          "strong",
+
+          "",
+
+          human
+            ? formatPlacement(
+                human.placement
+              )
+            : "-"
+        )
+      );
+
+      ui.roundHistory.append(item);
+    }
+  }
+}
+
+function handleMatchEnd(result) {
+  renderResults(result);
+
+  showOverlay(ui.results);
+
+  if (result?.humanWon) {
+    audio.play("victory");
+
+    vibrate([40, 50, 40]);
+
+  } else {
+    audio.play("defeat");
+  }
+}
+
+// ==========================================
+// SETTINGS NAVIGATION
+// ==========================================
+
+function openSettings(source = "menu") {
+  settingsReturnTo = source;
+
+  synchronizeSettings();
+
+  showOverlay(ui.settings);
+}
+
+function closeSettings() {
+  saveSettings();
+
+  if (
+    settingsReturnTo === "pause" &&
+    game?.state === GAME_STATES.PAUSED
+  ) {
+    showOverlay(ui.pause);
+
+  } else {
+    showOverlay(ui.menu);
+  }
+}
+
+// ==========================================
+// BUTTON HANDLERS
+// ==========================================
+
+function runButtonAction(action) {
+  return () => {
+    if (fatalError) return;
+
+    audio.unlock();
+
+    audio.play("button");
+
+    try {
+      action();
+
+    } catch (error) {
+      handleFatalError(error);
+    }
+  };
+}
+
+function bindMenuButtons() {
+  bind(
+    ui.startButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.startMatch()
+    )
+  );
+
+  bind(
+    ui.practiceButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.startPractice()
+    )
+  );
+
+  bind(
+    ui.pauseButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.pause()
+    )
+  );
+
+  bind(
+    ui.resumeButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.resume()
+    )
+  );
+
+  bind(
+    ui.restartButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.restartMatch()
+    )
+  );
+
+  bind(
+    ui.quitButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.quitMatch()
+    )
+  );
+
+  bind(
+    ui.rematchButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.restartMatch()
+    )
+  );
+
+  bind(
+    ui.newMatchButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.startMatch()
+    )
+  );
+
+  bind(
+    ui.continueButton,
+
+    "click",
+
+    runButtonAction(
+      () => game.quitMatch()
+    )
+  );
+
+  bind(
+    ui.tutorialButton,
+
+    "click",
+
+    runButtonAction(
+      () => showOverlay(ui.tutorial)
+    )
+  );
+
+  bind(
+    ui.tutorialBack,
+
+    "click",
+
+    runButtonAction(
+      () => showOverlay(ui.menu)
+    )
+  );
+
+  bind(
+    ui.settingsButton,
+
+    "click",
+
+    runButtonAction(
+      () => openSettings("menu")
+    )
+  );
+
+  bind(
+    ui.pauseSettingsButton,
+
+    "click",
+
+    runButtonAction(
+      () => openSettings("pause")
+    )
+  );
+
+  bind(
+    ui.settingsBack,
+
+    "click",
+
+    runButtonAction(
+      closeSettings
+    )
+  );
+
+  bind(
+    ui.reloadButton,
+
+    "click",
+
+    () => window.location.reload()
+  );
+}
+
+// ==========================================
+// SETTINGS EVENT HANDLERS
+// ==========================================
+
+function bindSettings() {
+  bind(
+    ui.difficulty,
+
+    "change",
+
+    () => updateSetting(
+      "difficulty",
+
+      ui.difficulty.value
+    )
+  );
+
+  bind(
+    ui.sound,
+
+    "change",
+
+    () => {
+      updateSetting(
+        "soundEnabled",
+
+        ui.sound.checked
+      );
+
+      if (ui.sound.checked) {
+        audio.unlock();
+      }
+    }
+  );
+
+  bind(
+    ui.haptics,
+
+    "change",
+
+    () => {
+      updateSetting(
+        "hapticsEnabled",
+
+        ui.haptics.checked
+      );
+
+      if (ui.haptics.checked) {
+        vibrate(20);
+      }
+    }
+  );
+
+  bind(
+    ui.volume,
+
+    "input",
+
+    () => updateSetting(
+      "masterVolume",
+
+      Number(ui.volume.value) / 100
+    )
+  );
+
+  bind(
+    ui.reducedMotion,
+
+    "change",
+
+    () => updateSetting(
+      "reducedMotion",
+
+      ui.reducedMotion.checked
+    )
+  );
+
+  bind(
+    ui.autoFire,
+
+    "change",
+
+    () => updateSetting(
+      "autoFire",
+
+      ui.autoFire.checked
+    )
+  );
+
+  bind(
+    ui.leftHanded,
+
+    "change",
+
+    () => updateSetting(
+      "leftHandedControls",
+
+      ui.leftHanded.checked
+    )
+  );
+}
+
+// ==========================================
+// KEYBOARD SHORTCUTS
+// ==========================================
+
+function bindKeyboard() {
+  document.addEventListener(
+    "keydown",
+
+    event => {
+      if (
+        fatalError ||
+        event.repeat
+      ) {
+        return;
+      }
+
+      if (event.code === "Escape") {
+        event.preventDefault();
+
+        if (
+          ui.settings &&
+          !ui.settings.hidden
+        ) {
+          closeSettings();
+
+          return;
+        }
+
+        if (
+          ui.tutorial &&
+          !ui.tutorial.hidden
+        ) {
+          showOverlay(ui.menu);
+
+          return;
+        }
+
+        game?.togglePause();
+      }
+    }
+  );
+}
+
+// ==========================================
+// INSTALLATION SUPPORT
+// ==========================================
+
+function isInstalled() {
+  return Boolean(
+    window.matchMedia(
+      "(display-mode: standalone)"
+    ).matches ||
+
+    navigator.standalone
+  );
+}
+
+function isIOS() {
+  return (
+    /iPad|iPhone|iPod/.test(
+      navigator.userAgent
+    ) ||
+
+    (
+      navigator.platform ===
+        "MacIntel" &&
+
+      navigator.maxTouchPoints > 1
+    )
+  );
+}
+
+function updateInstallSection() {
+  const available =
+    !isInstalled() &&
+    (
+      Boolean(installPrompt) ||
+      isIOS()
+    );
+
+  show(
+    ui.installSection,
+
+    available
+  );
+}
+
+function bindInstallation() {
+  window.addEventListener(
+    "beforeinstallprompt",
+
+    event => {
+      event.preventDefault();
+
+      installPrompt = event;
+
+      updateInstallSection();
+    }
+  );
+
+  window.addEventListener(
+    "appinstalled",
+
+    () => {
+      installPrompt = null;
+
+      show(
+        ui.installSection,
+
+        false
+      );
+    }
+  );
+
+  bind(
+    ui.installButton,
+
+    "click",
+
+    async () => {
+      if (installPrompt) {
+        const prompt =
+          installPrompt;
+
+        installPrompt = null;
+
+        try {
+          await prompt.prompt();
+
+          await prompt.userChoice;
+
+        } catch (error) {
+          console.warn(
+            "Installation prompt unavailable.",
+            error
+          );
+        }
+
+        updateInstallSection();
+
+      } else if (isIOS()) {
+        setText(
+          ui.installHint,
+
+          "In Safari, tap Share, then Add to Home Screen. Open Ricochet from your Home Screen to play without the browser toolbar."
+        );
+
+        show(ui.installHint);
+      }
+    }
+  );
+
+  updateInstallSection();
+}
+
+// ==========================================
+// SERVICE WORKER
+// ==========================================
+
+async function registerServiceWorker() {
+  if (
+    !CONFIG.pwa.enabled ||
+    !("serviceWorker" in navigator)
+  ) {
+    return;
+  }
+
+  try {
+    const url = new URL(
+      "../sw.js",
+
+      import.meta.url
+    );
+
+    const registration =
+      await navigator.serviceWorker.register(
+        url.href
+      );
+
+    console.info(
+      "Ricochet service worker registered.",
+
+      registration.scope
+    );
+
+    registration.update().catch(
+      () => {}
+    );
+
+  } catch (error) {
+    // Online play remains available
+    // if offline installation fails.
+
+    console.warn(
+      "Offline support unavailable.",
+
+      error
+    );
+  }
+}
+
+// ==========================================
+// BROWSER BEHAVIOR
+// ==========================================
+
+function bindBrowserBehavior() {
+  const unlockAudio = () => {
+    audio.unlock();
+  };
 
   document.addEventListener(
+    "pointerdown",
 
+    unlockAudio,
+
+    {
+      passive: true
+    }
+  );
+
+  document.addEventListener(
+    "keydown",
+
+    unlockAudio
+  );
+
+  document.addEventListener(
+    "gesturestart",
+
+    event => event.preventDefault(),
+
+    {
+      passive: false
+    }
+  );
+
+  document.addEventListener(
+    "gesturechange",
+
+    event => event.preventDefault(),
+
+    {
+      passive: false
+    }
+  );
+
+  window.addEventListener(
+    "pagehide",
+
+    () => {
+      game?.pause();
+
+      saveSettings();
+    }
+  );
+
+  window.addEventListener(
+    "resize",
+
+    () => {
+      game?.renderer?.resize?.();
+    }
+  );
+
+  window.visualViewport?.addEventListener(
+    "resize",
+
+    () => {
+      game?.renderer?.resize?.();
+    }
+  );
+
+  window.addEventListener(
+    "error",
+
+    event => {
+      if (event.error) {
+        handleFatalError(
+          event.error
+        );
+      }
+    }
+  );
+}
+
+// ==========================================
+// ERROR RECOVERY
+// ==========================================
+
+function handleFatalError(error) {
+  if (fatalError) return;
+
+  fatalError = true;
+
+  console.error(
+    "Ricochet application error:",
+
+    error
+  );
+
+  try {
+    game?.stopLoop?.();
+
+    game?.controls?.setEnabled?.(
+      false
+    );
+
+  } catch {
+    // Continue displaying the error.
+  }
+
+  clearAnnouncement();
+
+  const message =
+    error?.message ||
+    String(error) ||
+    "Unknown application error.";
+
+  setText(
+    ui.errorMessage,
+
+    message
+  );
+
+  showOverlay(ui.error);
+}
+
+// ==========================================
+// INITIALIZATION
+// ==========================================
+
+function initialize() {
+  try {
+    if (!ui.canvas) {
+      throw new Error(
+        "Game canvas was not found."
+      );
+    }
+
+    showOverlay(ui.loading);
+
+    prepareControls();
+
+    setText(
+      ui.version,
+
+      `v${APP_VERSION}`
+    );
+
+    game = createGame(
+      ui.canvas,
+
+      {
+        settings,
+
+        onStateChange:
+          handleStateChange,
+
+        onUpdate:
+          updateInterface,
+
+        onEvent:
+          handleGameEvent,
+
+        onRoundEnd:
+          handleRoundEnd,
+
+        onMatchEnd:
+          handleMatchEnd,
+
+        onError:
+          handleFatalError
+      }
+    );
+
+    bindGameControls();
+
+    bindMenuButtons();
+
+    bindSettings();
+
+    bindKeyboard();
+
+    bindInstallation();
+
+    bindBrowserBehavior();
+
+    applySettings();
+
+    updateInterface(
+      game.getSnapshot()
+    );
+
+    showOverlay(ui.menu);
+
+    registerServiceWorker();
+
+    // Diagnostic access for testing.
+    // Does not expose personal data.
+
+    window.Ricochet = {
+      version: APP_VERSION,
+
+      get game() {
+        return game;
+      },
+
+      get settings() {
+        return {
+          ...settings
+        };
+      },
+
+      getSnapshot() {
+        return game?.getSnapshot();
+      },
+
+      getDebugState() {
+        return game?.getDebugState();
+      },
+
+      resetSettings() {
+        settings = {
+          ...DEFAULT_SETTINGS
+        };
+
+        applySettings();
+
+        return {
+          ...settings
+        };
+      }
+    };
+
+    console.info(
+      `Ricochet v${APP_VERSION} initialized.`
+    );
+
+  } catch (error) {
+    handleFatalError(error);
+  }
+}
+
+// ==========================================
+// APPLICATION ENTRY POINT
+// ==========================================
+
+if (
+  document.readyState === "loading"
+) {
+  document.addEventListener(
     "DOMContentLoaded",
 
     initialize,
 
-    { once: true }
-
+    {
+      once: true
+    }
   );
 
 } else {
-
   initialize();
 }
