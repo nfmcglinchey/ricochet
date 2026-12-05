@@ -1,16 +1,15 @@
 
 /**
  * RICOCHET
- * Version 0.0.4 - Physical World
+ * Version 0.0.4 - Industrial
  *
- * Units:
  * Distance: meters
  * Mass: kilograms
  * Time: seconds
  * Angles: radians unless otherwise specified
  */
 
-export const VERSION = "0.0.4-dev";
+export const VERSION = "0.0.4-industrial";
 
 export const CONFIG = {
 
@@ -35,24 +34,20 @@ export const CONFIG = {
         radius: 0.55,
         mass: 25,
 
-        // Powered sphere movement
         maxDriveSpeed: 12,
         maxImpactSpeed: 40,
         acceleration: 8,
         brakingAcceleration: 12,
         rollingResistance: 0.8,
 
-        // Collision behavior
         restitution: 0.78,
         wallRestitution: 0.72,
         surfaceFriction: 0.35,
 
-        // Edge protection
         preventVoluntaryRingOut: true,
         edgeSafetyMargin: 0.08,
         allowEdgeRecovery: true,
 
-        // Visual behavior
         physicalRolling: true,
         showFacingIndicator: true,
         trailLength: 0.8,
@@ -75,7 +70,6 @@ export const CONFIG = {
         recoilEnabled: true,
         inheritPlayerVelocity: true,
 
-        // Arcade combat balancing
         impactMultiplier: 2,
         ricochetBonus: 0.2
     },
@@ -104,7 +98,6 @@ export const CONFIG = {
         armWidth: 0.65,
         armHeight: 0.85,
 
-        // One complete revolution per minute
         rotationPeriod: 60,
         angularVelocity: (Math.PI * 2) / 60,
 
@@ -115,22 +108,45 @@ export const CONFIG = {
     },
 
     camera: {
-        type: "orthographic",
+
+        // Projection and cinematic composition
+        type: "perspective",
 
         // Degrees above the horizontal plane
-        combatElevation: 65,
-        cinematicElevation: 35,
+        combatElevation: 30,
+        cinematicElevation: 22,
 
+        // Perspective field of view
+        fieldOfView: 35,
+        minimumFieldOfView: 20,
+        maximumFieldOfView: 65,
+
+        // Combat framing
         combatDistance: 65,
         combatViewHeight: 49,
 
+        // Elimination framing
         cinematicDistance: 22,
         cinematicViewHeight: 30,
 
+        // Responsive framing
+        autoFrameArena: true,
+        framingPadding: 1.12,
+
+        // Camera adjustment limits
+        minimumElevation: 15,
+        maximumElevation: 85,
+
+        minimumDistance: 20,
+        maximumDistance: 180,
+
+        // Clipping planes
         near: 0.1,
         far: 300,
 
+        // Camera transitions
         transitionDuration: 0.8,
+
         followFinalElimination: true,
         followIndividualEliminations: false,
 
@@ -143,8 +159,6 @@ export const CONFIG = {
         preserveHorizontalMomentum: true,
         preserveAngularMomentum: true,
 
-        // Time spent falling is determined by gravity,
-        // not an arbitrary animation duration.
         impactElevation: 0,
 
         screamEnabled: true,
