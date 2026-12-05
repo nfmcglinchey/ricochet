@@ -1,0 +1,921 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+    <meta name="theme-color" content="#080b19">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <meta name="description"
+          content="Ricochet — Competitive physics-based arena combat.">
+
+    <title>RICOCHET | Physical World</title>
+
+    <link rel="stylesheet" href="./style.css">
+
+    <link rel="icon" href="../icon.svg" type="image/svg+xml">
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "./vendor/three.module.js"
+        }
+    }
+    </script>
+</head>
+
+<body data-game-state="ready">
+
+    <main id="app">
+
+        <!-- =====================================
+             THREE.JS GAME VIEWPORT
+             ===================================== -->
+
+        <div id="game-viewport"
+             aria-label="Ricochet 3D arena">
+        </div>
+
+        <!-- =====================================
+             GAME HUD
+             ===================================== -->
+
+        <header id="game-hud">
+
+            <div class="hud-top">
+
+                <div class="hud-group">
+
+                    <div class="hud-card">
+                        <span class="hud-label">Round</span>
+                        <span class="hud-value"
+                              id="round-label">1 / 5</span>
+                    </div>
+
+                    <div class="hud-card">
+                        <span class="hud-label">Alive</span>
+                        <span class="hud-value"
+                              id="survivor-count">4 / 4</span>
+                    </div>
+
+                    <div class="hud-card">
+                        <span class="hud-label">Time</span>
+                        <span class="hud-value"
+                              id="match-time">0.0</span>
+                    </div>
+
+                </div>
+
+                <div class="hud-group">
+
+                    <button id="pause-button"
+                            class="utility-button"
+                            type="button"
+                            aria-label="Pause game">
+                        II
+                    </button>
+
+                    <button id="debug-toggle"
+                            class="utility-button"
+                            type="button"
+                            aria-label="Toggle diagnostics">
+                        DEV
+                    </button>
+
+                </div>
+
+            </div>
+
+            <!-- PLAYER SCOREBOARD -->
+
+            <div id="player-scoreboard">
+
+                <div id="player-indicator-0"
+                     class="player-indicator"
+                     data-player="0">
+
+                    <span class="indicator-dot"></span>
+                    <span class="indicator-name">YOU</span>
+                    <span class="indicator-score">0</span>
+
+                </div>
+
+                <div id="player-indicator-1"
+                     class="player-indicator"
+                     data-player="1">
+
+                    <span class="indicator-dot"></span>
+                    <span class="indicator-name">RED</span>
+                    <span class="indicator-score">0</span>
+
+                </div>
+
+                <div id="player-indicator-2"
+                     class="player-indicator"
+                     data-player="2">
+
+                    <span class="indicator-dot"></span>
+                    <span class="indicator-name">YELLOW</span>
+                    <span class="indicator-score">0</span>
+
+                </div>
+
+                <div id="player-indicator-3"
+                     class="player-indicator"
+                     data-player="3">
+
+                    <span class="indicator-dot"></span>
+                    <span class="indicator-name">GREEN</span>
+                    <span class="indicator-score">0</span>
+
+                </div>
+
+            </div>
+
+            <!-- INSTABILITY METER -->
+
+            <div id="instability-panel">
+
+                <div class="instability-header">
+
+                    <span class="hud-label">
+                        Instability
+                    </span>
+
+                    <span id="instability-value">
+                        0%
+                    </span>
+
+                </div>
+
+                <div class="instability-track">
+
+                    <div id="instability-fill"></div>
+
+                </div>
+
+                <div class="instability-description">
+                    Higher instability increases knockback.
+                </div>
+
+            </div>
+
+        </header>
+
+        <!-- =====================================
+             ARENA ALERTS
+             ===================================== -->
+
+        <div id="contraction-warning"
+             role="status"
+             hidden>
+        </div>
+
+        <div id="event-message"
+             aria-live="polite">
+        </div>
+
+        <!-- =====================================
+             GAME CONTROLS
+             ===================================== -->
+
+        <div id="game-controls" hidden>
+
+            <!-- MOVEMENT JOYSTICK -->
+
+            <div id="movement-controls"
+                 class="control-group movement-controls">
+
+                <div id="joystick-base"
+                     aria-label="Movement joystick">
+
+                    <span class="joystick-direction up">
+                        &#9650;
+                    </span>
+
+                    <span class="joystick-direction down">
+                        &#9660;
+                    </span>
+
+                    <span class="joystick-direction left">
+                        &#9664;
+                    </span>
+
+                    <span class="joystick-direction right">
+                        &#9654;
+                    </span>
+
+                    <div id="joystick-knob"></div>
+
+                </div>
+
+                <span class="control-caption">
+                    Move / Aim
+                </span>
+
+            </div>
+
+            <!-- FIRE CONTROL -->
+
+            <div id="action-controls"
+                 class="control-group action-controls">
+
+                <button id="fire-button"
+                        type="button"
+                        aria-label="Fire projectile">
+
+                    <svg class="ammo-ring"
+                         viewBox="0 0 120 120"
+                         aria-hidden="true">
+
+                        <circle id="ammo-segment-0"
+                                class="ammo-segment loaded"
+                                data-ammo="0"
+                                cx="60" cy="60" r="55"
+                                stroke-dasharray="58 287.58"
+                                transform="rotate(-120 60 60)">
+                        </circle>
+
+                        <circle id="ammo-segment-1"
+                                class="ammo-segment loaded"
+                                data-ammo="1"
+                                cx="60" cy="60" r="55"
+                                stroke-dasharray="58 287.58"
+                                transform="rotate(-48 60 60)">
+                        </circle>
+
+                        <circle id="ammo-segment-2"
+                                class="ammo-segment loaded"
+                                data-ammo="2"
+                                cx="60" cy="60" r="55"
+                                stroke-dasharray="58 287.58"
+                                transform="rotate(24 60 60)">
+                        </circle>
+
+                        <circle id="ammo-segment-3"
+                                class="ammo-segment loaded"
+                                data-ammo="3"
+                                cx="60" cy="60" r="55"
+                                stroke-dasharray="58 287.58"
+                                transform="rotate(96 60 60)">
+                        </circle>
+
+                        <circle id="ammo-segment-4"
+                                class="ammo-segment loaded"
+                                data-ammo="4"
+                                cx="60" cy="60" r="55"
+                                stroke-dasharray="58 287.58"
+                                transform="rotate(168 60 60)">
+                        </circle>
+
+                    </svg>
+
+                    <span class="fire-label">FIRE</span>
+
+                    <span class="fire-ammo">
+
+                        <span id="ammo-count"
+                              class="ammo-count">5</span>
+
+                        <span>/</span>
+
+                        <span id="ammo-max">5</span>
+
+                    </span>
+
+                </button>
+
+                <span class="control-caption">
+                    Tap / Hold
+                </span>
+
+            </div>
+
+            <!-- RESERVED POWER-UP CONTROL -->
+
+            <button id="powerup-button"
+                    type="button"
+                    aria-label="Activate power-up"
+                    disabled
+                    hidden>
+
+                &#9889;
+
+            </button>
+
+        </div>
+
+        <!-- =====================================
+             PERFORMANCE DISPLAY
+             ===================================== -->
+
+        <div class="performance-display">
+
+            <span id="fps-value">60</span>
+            <span>FPS</span>
+
+            <span>&middot;</span>
+
+            <span id="game-status">READY</span>
+
+            <span>&middot;</span>
+
+            <span id="version-label">0.0.4-dev</span>
+
+        </div>
+
+        <!-- =====================================
+             DEVELOPER DIAGNOSTICS
+             ===================================== -->
+
+        <aside id="debug-panel" hidden>
+
+            <h2 class="debug-title">
+                Developer Diagnostics
+            </h2>
+
+            <div class="debug-row">
+                <span>Frame rate</span>
+                <span id="debug-fps">60.0</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Game state</span>
+                <span id="debug-state">ready</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Player speed</span>
+                <span id="debug-speed">0.00 m/s</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Position</span>
+                <span id="debug-position">0, 0, 0</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Projectiles</span>
+                <span id="debug-projectiles">0</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Gravity</span>
+                <span id="debug-gravity">9.81 m/s²</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Arena scale</span>
+                <span id="debug-arena-scale">1.000</span>
+            </div>
+
+            <div class="debug-row">
+                <span>Audio</span>
+                <span id="debug-audio">Locked</span>
+            </div>
+
+            <div class="debug-section">
+
+                <h3 class="debug-section-title">
+                    Camera
+                </h3>
+
+                <div class="debug-row">
+                    <span>Mode</span>
+                    <span id="debug-camera">combat</span>
+                </div>
+
+                <div class="debug-row">
+
+                    <label for="camera-angle-slider">
+                        Elevation
+                    </label>
+
+                    <span id="camera-angle-value">
+                        65°
+                    </span>
+
+                </div>
+
+                <input id="camera-angle-slider"
+                       type="range"
+                       min="30"
+                       max="90"
+                       step="1"
+                       value="65"
+                       aria-label="Camera elevation">
+
+                <div class="debug-row">
+
+                    <label for="camera-zoom-slider">
+                        View height
+                    </label>
+
+                    <input id="camera-zoom-slider"
+                           type="range"
+                           min="25"
+                           max="85"
+                           step="1"
+                           value="49">
+
+                </div>
+
+                <button id="camera-toggle-button"
+                        class="debug-button"
+                        type="button">
+                    Toggle Overview
+                </button>
+
+            </div>
+
+            <div class="debug-section">
+
+                <h3 class="debug-section-title">
+                    Simulation
+                </h3>
+
+                <div class="debug-row">
+
+                    <label for="ai-toggle">
+                        AI opponents
+                    </label>
+
+                    <input id="ai-toggle"
+                           type="checkbox"
+                           checked>
+
+                </div>
+
+                <div class="debug-row">
+
+                    <span>Arena size</span>
+                    <span id="arena-size">100%</span>
+
+                </div>
+
+                <button id="test-elimination-button"
+                        class="debug-button"
+                        type="button">
+                    Test Elimination
+                </button>
+
+                <button id="debug-reset-button"
+                        class="debug-button"
+                        type="button">
+                    Reset Match
+                </button>
+
+            </div>
+
+            <div class="debug-shortcuts">
+
+                WASD / Arrows: Move<br>
+                SPACE: Fire<br>
+                ESC: Pause
+
+            </div>
+
+        </aside>
+
+        <!-- =====================================
+             START SCREEN
+             ===================================== -->
+
+        <section id="start-overlay"
+                 class="overlay">
+
+            <div class="overlay-panel">
+
+                <span class="prototype-label">
+                    Development Prototype
+                </span>
+
+                <h1 class="game-logo">
+                    RICOCHET
+                </h1>
+
+                <p class="game-tagline">
+                    Momentum. Precision. Survival.
+                </p>
+
+                <div class="arena-preview">
+
+                    <p class="overlay-kicker">
+                        Arena 01
+                    </p>
+
+                    <h2 class="arena-name">
+                        TURBINE
+                    </h2>
+
+                    <p class="arena-description">
+                        An elevated reactor platform.
+                        Rotating mechanical barriers,
+                        ricocheting projectiles and
+                        a collapsing battlefield.
+                        Stay on the platform.
+                        Be the last competitor standing.
+                    </p>
+
+                    <div class="arena-meta">
+
+                        <span>4 COMPETITORS</span>
+                        <span>5 ROUNDS</span>
+                        <span>3D PHYSICS</span>
+
+                    </div>
+
+                </div>
+
+                <div class="overlay-actions">
+
+                    <button id="start-button"
+                            class="primary-button"
+                            type="button">
+                        Enter Arena
+                    </button>
+
+                </div>
+
+                <p class="start-footer">
+
+                    PHYSICAL WORLD<br>
+
+                    Version 0.0.4 Development Build<br>
+
+                    Turbine prototype
+
+                </p>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             COUNTDOWN
+             ===================================== -->
+
+        <section id="countdown-overlay"
+                 class="overlay"
+                 hidden>
+
+            <div class="countdown-content">
+
+                <span id="countdown-number">3</span>
+
+                <div class="countdown-label">
+                    Prepare for combat
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             PAUSE MENU
+             ===================================== -->
+
+        <section id="pause-overlay"
+                 class="overlay"
+                 hidden>
+
+            <div class="overlay-panel">
+
+                <p class="overlay-kicker">
+                    Ricochet
+                </p>
+
+                <h2 class="overlay-title">
+                    PAUSED
+                </h2>
+
+                <div class="overlay-actions">
+
+                    <button id="resume-button"
+                            class="primary-button"
+                            type="button">
+                        Resume
+                    </button>
+
+                    <button id="restart-button"
+                            class="secondary-button"
+                            type="button">
+                        Restart Match
+                    </button>
+
+                    <button id="menu-button"
+                            class="secondary-button"
+                            type="button">
+                        Main Menu
+                    </button>
+
+                </div>
+
+                <div class="settings-group">
+
+                    <h3 class="settings-heading">
+                        Controls
+                    </h3>
+
+                    <div class="setting-row">
+
+                        <label for="left-handed-toggle">
+                            Left-handed controls
+                        </label>
+
+                        <input id="left-handed-toggle"
+                               type="checkbox">
+
+                    </div>
+
+                    <div class="setting-row">
+
+                        <label for="autofire-toggle">
+                            Hold to fire
+                        </label>
+
+                        <input id="autofire-toggle"
+                               type="checkbox"
+                               checked>
+
+                    </div>
+
+                    <h3 class="settings-heading">
+                        Presentation
+                    </h3>
+
+                    <div class="setting-row">
+
+                        <label for="cinematics-toggle">
+                            Elimination cinematics
+                        </label>
+
+                        <input id="cinematics-toggle"
+                               type="checkbox"
+                               checked>
+
+                    </div>
+
+                    <div class="setting-row">
+
+                        <label for="volume-slider">
+                            Master volume
+                        </label>
+
+                        <input id="volume-slider"
+                               type="range"
+                               min="0"
+                               max="100"
+                               step="1"
+                               value="65">
+
+                    </div>
+
+                    <div class="setting-row">
+
+                        <span>Audio</span>
+
+                        <button id="mute-button"
+                                class="utility-button"
+                                type="button">
+                            Sound On
+                        </button>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             ROUND RESULTS
+             ===================================== -->
+
+        <section id="round-overlay"
+                 class="overlay"
+                 hidden>
+
+            <div class="overlay-panel">
+
+                <p class="overlay-kicker">
+                    Round Complete
+                </p>
+
+                <h2 id="round-result-title"
+                    class="overlay-title">
+                    ROUND WON
+                </h2>
+
+                <p id="round-result-subtitle"
+                   class="overlay-subtitle">
+                    ROUND 1 OF 5
+                </p>
+
+                <div id="round-standings"></div>
+
+                <p id="next-round-countdown">
+                    NEXT ROUND IN 3
+                </p>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             MATCH RESULTS
+             ===================================== -->
+
+        <section id="match-overlay"
+                 class="overlay"
+                 hidden>
+
+            <div class="overlay-panel">
+
+                <p class="overlay-kicker">
+                    Final Standings
+                </p>
+
+                <h2 id="match-result-title"
+                    class="overlay-title">
+                    VICTORY
+                </h2>
+
+                <p id="match-result-subtitle"
+                   class="overlay-subtitle">
+                    5 ROUNDS COMPLETE
+                </p>
+
+                <div id="match-standings"></div>
+
+                <div class="overlay-actions">
+
+                    <button id="play-again-button"
+                            class="primary-button"
+                            type="button">
+                        Play Again
+                    </button>
+
+                    <button class="secondary-button"
+                            type="button"
+                            onclick="window.ricochet?.returnToMenu()">
+                        Main Menu
+                    </button>
+
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             ERROR OVERLAY
+             ===================================== -->
+
+        <section id="error-overlay"
+                 class="overlay"
+                 hidden>
+
+            <div class="overlay-panel">
+
+                <p class="overlay-kicker">
+                    Development Build
+                </p>
+
+                <h2 class="overlay-title">
+                    SYSTEM ERROR
+                </h2>
+
+                <p class="overlay-subtitle">
+                    The prototype encountered an error.
+                </p>
+
+                <pre id="error-message"></pre>
+
+                <div class="overlay-actions">
+
+                    <button class="primary-button"
+                            type="button"
+                            onclick="window.location.reload()">
+                        Reload Prototype
+                    </button>
+
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- =====================================
+             INTERNAL HUD VALUES
+             ===================================== -->
+
+        <span id="player-score" hidden>0</span>
+
+        <noscript>
+
+            <div class="overlay">
+
+                <div class="overlay-panel">
+
+                    <h2>JavaScript Required</h2>
+
+                    <p>
+                        Ricochet requires JavaScript
+                        and WebGL to operate.
+                    </p>
+
+                </div>
+
+            </div>
+
+        </noscript>
+
+    </main>
+
+    <!-- =========================================
+         EARLY ERROR CAPTURE
+         ========================================= -->
+
+    <script>
+
+        function showPrototypeError(message) {
+
+            const overlay =
+                document.getElementById("error-overlay");
+
+            const output =
+                document.getElementById("error-message");
+
+            if (output) {
+                output.textContent = String(message);
+            }
+
+            if (overlay) {
+                overlay.hidden = false;
+            }
+
+            document.body.dataset.gameState = "error";
+
+        }
+
+        window.addEventListener("error", function (event) {
+
+            if (event.message) {
+
+                showPrototypeError(event.message);
+
+            } else if (event.target?.tagName === "SCRIPT") {
+
+                showPrototypeError(
+                    "A required JavaScript module failed to load."
+                );
+
+            }
+
+        }, true);
+
+        window.addEventListener(
+            "unhandledrejection",
+            function (event) {
+
+                showPrototypeError(
+                    event.reason?.message ||
+                    event.reason ||
+                    "Unhandled application error."
+                );
+
+            }
+        );
+
+    </script>
+
+    <!-- =========================================
+         APPLICATION ENTRY POINT
+         ========================================= -->
+
+    <script type="module">
+
+        import("./js/main.js").catch(error => {
+
+            console.error(
+                "Ricochet module loading failed:",
+                error
+            );
+
+            showPrototypeError(
+                error.message || String(error)
+            );
+
+        });
+
+    </script>
+
+</body>
+</html>
