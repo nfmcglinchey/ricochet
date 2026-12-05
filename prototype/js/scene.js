@@ -1,9 +1,12 @@
 
 /**
  * RICOCHET
- * Version 0.0.4 - Physical World
+ * Version 0.0.4 - Industrial
  *
  * Three.js rendering infrastructure.
+ * Cinematic perspective camera.
+ * Responsive viewport.
+ * Adaptive rendering quality.
  */
 
 import * as THREE from "../vendor/three.module.js";
@@ -62,12 +65,11 @@ export class SceneManager {
         this.applyQuality();
         this.bindEvents();
         this.resize();
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // SCENE
-    // -----------------------------------------
+    // =========================================
 
     createScene() {
 
@@ -105,12 +107,11 @@ export class SceneManager {
             this.projectiles,
             this.effects
         );
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // RENDERER
-    // -----------------------------------------
+    // =========================================
 
     createRenderer() {
 
@@ -154,23 +155,13 @@ export class SceneManager {
         canvas.style.touchAction = "none";
 
         this.container.appendChild(canvas);
-
     }
 
-    // -----------------------------------------
-    // CAMERA
-    // -----------------------------------------
+    // =========================================
+    // CAMERA CREATION
+    // =========================================
 
     createCamera() {
-
-        this.camera = new THREE.OrthographicCamera(
-            -15,
-            15,
-            25,
-            -25,
-            CONFIG.camera.near,
-            CONFIG.camera.far
-        );
 
         this.cameraTarget = new THREE.Vector3(
             0,
@@ -178,49 +169,394 @@ export class SceneManager {
             0
         );
 
-        this.setCameraElevation(
-            CONFIG.camera.combatElevation,
-            CONFIG.camera.combatDistance
+        this.cameraElevation =
+            CONFIG.camera.combatElevation;
+
+        this.cameraDistance =
+            CONFIG.camera.combatDistance;
+
+        this.cameraFieldOfView =
+            CONFIG.camera.fieldOfView ?? 35;
+
+        this.cameraViewHeight =
+            CONFIG.camera.combatViewHeight;
+
+        this.camera = this.buildCamera(
+            CONFIG.camera.type
         );
 
+        this.setCameraElevation(
+            this.cameraElevation,
+            this.cameraDistance
+        );
     }
+
+    buildCamera(type) {
+
+        const aspect = Math.max(
+            0.01,
+            this.width / this.height
+        );
+
+        if (type === "orthographic") {
+
+            const viewHeight =
+                this.cameraViewHeight;
+
+            const viewWidth =
+                viewHeight * aspect;
+
+            const camera =
+                new THREE.OrthographicCamera(
+                    -viewWidth / 2,
+                    viewWidth / 2,
+                    viewHeight / 2,
+                    -viewHeight / 2,
+                    CONFIG.camera.near,
+                    CONFIG.camera.far
+                );
+
+            camera.name = "Orthographic Camera";
+
+            return camera;
+        }
+
+        const camera =
+            new THREE.PerspectiveCamera(
+                this.cameraFieldOfView,
+                aspect,
+                CONFIG.camera.near,
+                CONFIG.camera.far
+            );
+
+        camera.name = "Cinematic Perspective Camera";
+
+        return camera;
+    }
+
+    // =========================================
+    // CAMERA PROJECTION
+    // =========================================
+
+    setCameraProjection(type) {
+
+        const nextType =
+            type === "orthographic"
+                ? "orthographic"
+                : "perspective";
+
+        if (
+            nextType === "perspective" &&
+            this.camera.isPerspectiveCamera
+        ) {
+            return this.camera;
+        }
+
+        if (
+            nextType === "orthographic" &&
+            this.camera.isOrthographicCamera
+        ) {
+            return this.camera;
+        }
+
+        const previous = this.camera;
+
+        const next = this.buildCamera(nextType);
+
+        next.position.copy(previous.position);
+        next.quaternion.copy(previous.quaternion);
+        next.up.copy(previous.up);
+
+        next.layers.mask = previous.layers.mask;
+
+        next.updateMatrixWorld(true);
+
+        this.camera = next;
+
+        this.resize();
+
+        return this.camera;
+    }
+
+    getCameraProjection() {
+
+        return this.camera.isPerspectiveCamera
+            ? "perspective"
+            : "orthographic";
+    }
+
+    // =========================================
+    // CAMERA ELEVATION
+    // =========================================
 
     setCameraElevation(
         degrees,
-        distance = CONFIG.camera.combatDistance
+        distance = this.cameraDistance
     ) {
 
-        const angle = THREE.MathUtils.degToRad(
-            THREE.MathUtils.clamp(degrees, 15, 90)
-        );
+        if (!Number.isFinite(degrees)) return;
+
+        const minimum =
+            CONFIG.camera.minimumElevation ?? 15;
+
+        const maximum =
+            CONFIG.camera.maximumElevation ?? 85;
+
+        this.cameraElevation =
+            THREE.MathUtils.clamp(
+                degrees,
+                minimum,
+                maximum
+            );
+
+        this.cameraDistance =
+            THREE.MathUtils.clamp(
+                Number.isFinite(distance)
+                    ? distance
+                    : CONFIG.camera.combatDistance,
+                CONFIG.camera.minimumDistance ?? 20,
+                CONFIG.camera.maximumDistance ?? 180
+            );
+
+        const angle =
+            THREE.MathUtils.degToRad(
+                this.cameraElevation
+            );
 
         this.camera.position.set(
             this.cameraTarget.x,
+
             this.cameraTarget.y +
-                Math.sin(angle) * distance,
+                Math.sin(angle) *
+                this.cameraDistance,
+
             this.cameraTarget.z +
-                Math.cos(angle) * distance
+                Math.cos(angle) *
+                this.cameraDistance
         );
 
-        this.camera.lookAt(this.cameraTarget);
+        this.camera.up.set(0, 1, 0);
 
+        this.camera.lookAt(
+            this.cameraTarget
+        );
+
+        this.camera.updateMatrixWorld(true);
     }
 
-    // -----------------------------------------
+    // =========================================
+    // FIELD OF VIEW
+    // =========================================
+
+    setCameraFieldOfView(degrees) {
+
+        if (!Number.isFinite(degrees)) return;
+
+        this.cameraFieldOfView =
+            THREE.MathUtils.clamp(
+                degrees,
+                CONFIG.camera.minimumFieldOfView ?? 20,
+                CONFIG.camera.maximumFieldOfView ?? 65
+            );
+
+        if (this.camera.isPerspectiveCamera) {
+
+            this.camera.fov =
+                this.cameraFieldOfView;
+
+            this.camera.updateProjectionMatrix();
+        }
+    }
+
+    setCameraViewHeight(height) {
+
+        if (
+            !Number.isFinite(height) ||
+            height <= 0
+        ) {
+            return;
+        }
+
+        this.cameraViewHeight = height;
+
+        if (this.camera.isOrthographicCamera) {
+
+            this.updateProjection();
+        }
+    }
+
+    // =========================================
+    // CAMERA FRAMING
+    // =========================================
+
+    getArenaFrameDistance(
+        elevation = this.cameraElevation,
+        fieldOfView = this.cameraFieldOfView,
+        padding = CONFIG.camera.framingPadding ?? 1.12
+    ) {
+
+        const aspect = Math.max(
+            0.01,
+            this.width / this.height
+        );
+
+        const verticalHalfFov =
+            THREE.MathUtils.degToRad(
+                fieldOfView / 2
+            );
+
+        const tanVertical =
+            Math.tan(verticalHalfFov);
+
+        const tanHorizontal =
+            tanVertical * aspect;
+
+        const angle =
+            THREE.MathUtils.degToRad(
+                elevation
+            );
+
+        const sinAngle = Math.sin(angle);
+        const cosAngle = Math.cos(angle);
+
+        const radiusX =
+            CONFIG.turbine.radiusX;
+
+        const radiusZ =
+            CONFIG.turbine.radiusZ;
+
+        const extra =
+            CONFIG.player.radius + 0.75;
+
+        const arenaRadiusX =
+            (radiusX + extra) * padding;
+
+        const arenaRadiusZ =
+            (radiusZ + extra) * padding;
+
+        let requiredDistance = 0;
+
+        const samples = 64;
+
+        for (let i = 0; i < samples; i++) {
+
+            const theta =
+                (i / samples) * Math.PI * 2;
+
+            const x =
+                Math.cos(theta) *
+                arenaRadiusX;
+
+            const z =
+                Math.sin(theta) *
+                arenaRadiusZ;
+
+            const y =
+                CONFIG.player.radius * 2;
+
+            const depthOffset =
+                z * cosAngle +
+                y * sinAngle;
+
+            const verticalOffset =
+                y * cosAngle -
+                z * sinAngle;
+
+            const horizontalDistance =
+                Math.abs(x) /
+                Math.max(0.001, tanHorizontal);
+
+            const verticalDistance =
+                Math.abs(verticalOffset) /
+                Math.max(0.001, tanVertical);
+
+            requiredDistance = Math.max(
+                requiredDistance,
+
+                depthOffset +
+                horizontalDistance,
+
+                depthOffset +
+                verticalDistance
+            );
+        }
+
+        return Math.max(
+            CONFIG.camera.minimumDistance ?? 20,
+            requiredDistance + 1
+        );
+    }
+
+    // =========================================
+    // CAMERA PROJECTION UPDATE
+    // =========================================
+
+    updateProjection() {
+
+        if (!this.camera) return;
+
+        const aspect = Math.max(
+            0.01,
+            this.width / this.height
+        );
+
+        if (this.camera.isPerspectiveCamera) {
+
+            this.camera.aspect = aspect;
+
+            this.camera.fov =
+                this.cameraFieldOfView;
+
+        } else {
+
+            const minimumWidth =
+                CONFIG.world.width + 5;
+
+            const viewHeight = Math.max(
+                this.cameraViewHeight,
+                minimumWidth / aspect
+            );
+
+            const viewWidth =
+                viewHeight * aspect;
+
+            this.camera.left =
+                -viewWidth / 2;
+
+            this.camera.right =
+                viewWidth / 2;
+
+            this.camera.top =
+                viewHeight / 2;
+
+            this.camera.bottom =
+                -viewHeight / 2;
+        }
+
+        this.camera.updateProjectionMatrix();
+    }
+
+    // =========================================
     // LIGHTING
-    // -----------------------------------------
+    //
+    // Existing lighting preserved during the
+    // camera development stage.
+    // =========================================
 
     createLighting() {
 
         const elevation =
             CONFIG.world.platformElevation;
 
-        this.ambientLight = new THREE.AmbientLight(
-            0xc4cfff,
-            CONFIG.lighting.ambientIntensity
-        );
+        this.ambientLight =
+            new THREE.AmbientLight(
+                0xc4cfff,
+                CONFIG.lighting.ambientIntensity
+            );
 
-        this.scene.add(this.ambientLight);
+        this.scene.add(
+            this.ambientLight
+        );
 
         this.hemisphereLight =
             new THREE.HemisphereLight(
@@ -229,14 +565,17 @@ export class SceneManager {
                 1.1
             );
 
-        this.scene.add(this.hemisphereLight);
+        this.scene.add(
+            this.hemisphereLight
+        );
 
         // Main directional light.
 
-        this.keyLight = new THREE.DirectionalLight(
-            CONFIG.lighting.keyLightColor,
-            CONFIG.lighting.keyLightIntensity
-        );
+        this.keyLight =
+            new THREE.DirectionalLight(
+                CONFIG.lighting.keyLightColor,
+                CONFIG.lighting.keyLightIntensity
+            );
 
         this.keyLight.position.set(
             -20,
@@ -253,7 +592,8 @@ export class SceneManager {
         this.keyLight.castShadow =
             CONFIG.rendering.shadowsEnabled;
 
-        const shadow = this.keyLight.shadow;
+        const shadow =
+            this.keyLight.shadow;
 
         shadow.mapSize.set(
             CONFIG.rendering.shadowMapSize,
@@ -262,6 +602,7 @@ export class SceneManager {
 
         shadow.camera.left = -28;
         shadow.camera.right = 28;
+
         shadow.camera.top = 28;
         shadow.camera.bottom = -28;
 
@@ -270,6 +611,7 @@ export class SceneManager {
 
         shadow.bias = -0.0003;
         shadow.normalBias = 0.025;
+
         shadow.radius = 3;
 
         shadow.camera.updateProjectionMatrix();
@@ -279,12 +621,13 @@ export class SceneManager {
             this.keyLight.target
         );
 
-        // Cool directional fill light.
+        // Directional fill light.
 
-        this.fillLight = new THREE.DirectionalLight(
-            0x526fff,
-            1.4
-        );
+        this.fillLight =
+            new THREE.DirectionalLight(
+                0x526fff,
+                1.4
+            );
 
         this.fillLight.position.set(
             18,
@@ -303,14 +646,15 @@ export class SceneManager {
             this.fillLight.target
         );
 
-        // Purple reactor illumination.
+        // Reactor illumination.
 
-        this.reactorLight = new THREE.PointLight(
-            CONFIG.lighting.reactorColor,
-            CONFIG.lighting.reactorIntensity,
-            30,
-            2
-        );
+        this.reactorLight =
+            new THREE.PointLight(
+                CONFIG.lighting.reactorColor,
+                CONFIG.lighting.reactorIntensity,
+                30,
+                2
+            );
 
         this.reactorLight.position.set(
             0,
@@ -318,16 +662,19 @@ export class SceneManager {
             0
         );
 
-        this.scene.add(this.reactorLight);
-
-        // Blue architectural accent.
-
-        this.accentLight = new THREE.PointLight(
-            CONFIG.lighting.accentColor,
-            CONFIG.lighting.accentIntensity,
-            35,
-            2
+        this.scene.add(
+            this.reactorLight
         );
+
+        // Architectural accent lighting.
+
+        this.accentLight =
+            new THREE.PointLight(
+                CONFIG.lighting.accentColor,
+                CONFIG.lighting.accentIntensity,
+                35,
+                2
+            );
 
         this.accentLight.position.set(
             0,
@@ -335,13 +682,14 @@ export class SceneManager {
             8
         );
 
-        this.scene.add(this.accentLight);
-
+        this.scene.add(
+            this.accentLight
+        );
     }
 
-    // -----------------------------------------
+    // =========================================
     // RESPONSIVE VIEWPORT
-    // -----------------------------------------
+    // =========================================
 
     resize() {
 
@@ -360,58 +708,57 @@ export class SceneManager {
             Math.floor(bounds.height)
         );
 
-        const aspect = this.width / this.height;
-
-        const minimumWidth =
-            CONFIG.world.width + 5;
-
-        const viewHeight = Math.max(
-            CONFIG.camera.combatViewHeight,
-            minimumWidth / aspect
-        );
-
-        const viewWidth = viewHeight * aspect;
-
-        this.camera.left = -viewWidth / 2;
-        this.camera.right = viewWidth / 2;
-        this.camera.top = viewHeight / 2;
-        this.camera.bottom = -viewHeight / 2;
-
-        this.camera.updateProjectionMatrix();
+        this.updateProjection();
 
         this.renderer.setSize(
             this.width,
             this.height,
             false
         );
-
     }
 
-    // -----------------------------------------
+    getViewport() {
+
+        return {
+            width: this.width,
+            height: this.height,
+            aspect: this.width / this.height
+        };
+    }
+
+    // =========================================
     // GRAPHICS QUALITY
-    // -----------------------------------------
+    // =========================================
 
     applyQuality() {
 
         const quality =
-            this.qualityLevels[this.qualityIndex];
+            this.qualityLevels[
+                this.qualityIndex
+            ];
 
         const pixelRatio = Math.min(
             window.devicePixelRatio || 1,
             quality.pixelRatio
         );
 
-        this.renderer.setPixelRatio(pixelRatio);
+        this.renderer.setPixelRatio(
+            pixelRatio
+        );
 
         const shadows =
             quality.shadows &&
             CONFIG.rendering.shadowsEnabled;
 
         const shadowsChanged =
-            this.renderer.shadowMap.enabled !== shadows;
+            this.renderer.shadowMap.enabled !==
+            shadows;
 
-        this.renderer.shadowMap.enabled = shadows;
-        this.keyLight.castShadow = shadows;
+        this.renderer.shadowMap.enabled =
+            shadows;
+
+        this.keyLight.castShadow =
+            shadows;
 
         if (shadowsChanged) {
 
@@ -419,33 +766,31 @@ export class SceneManager {
 
                 if (!object.material) return;
 
-                const materials = Array.isArray(
-                    object.material
-                )
-                    ? object.material
-                    : [object.material];
+                const materials =
+                    Array.isArray(object.material)
+                        ? object.material
+                        : [object.material];
 
                 for (const material of materials) {
+
                     material.needsUpdate = true;
                 }
-
             });
-
         }
 
         this.resize();
-
     }
 
     setQuality(level) {
 
         if (!Number.isFinite(level)) return;
 
-        const next = THREE.MathUtils.clamp(
-            Math.round(level),
-            0,
-            this.qualityLevels.length - 1
-        );
+        const next =
+            THREE.MathUtils.clamp(
+                Math.round(level),
+                0,
+                this.qualityLevels.length - 1
+            );
 
         if (next === this.qualityIndex) return;
 
@@ -455,7 +800,6 @@ export class SceneManager {
         this.highFPSDuration = 0;
 
         this.applyQuality();
-
     }
 
     getQuality() {
@@ -463,12 +807,11 @@ export class SceneManager {
         return this.qualityLevels[
             this.qualityIndex
         ].name;
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // PERFORMANCE MONITORING
-    // -----------------------------------------
+    // =========================================
 
     updatePerformance(deltaTime) {
 
@@ -486,17 +829,18 @@ export class SceneManager {
         if (this.frameTime >= 0.5) {
 
             const measuredFPS =
-                this.frameCount / this.frameTime;
+                this.frameCount /
+                this.frameTime;
 
-            this.fps = THREE.MathUtils.lerp(
-                this.fps,
-                measuredFPS,
-                0.35
-            );
+            this.fps =
+                THREE.MathUtils.lerp(
+                    this.fps,
+                    measuredFPS,
+                    0.35
+                );
 
             this.frameCount = 0;
             this.frameTime = 0;
-
         }
 
         if (!CONFIG.rendering.adaptiveQuality) {
@@ -517,10 +861,10 @@ export class SceneManager {
 
             this.lowFPSDuration = 0;
             this.highFPSDuration = 0;
-
         }
 
-        // Lower quality after sustained poor performance.
+        // Reduce quality after sustained
+        // poor performance.
 
         if (
             this.lowFPSDuration >= 3 &&
@@ -530,10 +874,10 @@ export class SceneManager {
             this.setQuality(
                 this.qualityIndex - 1
             );
-
         }
 
-        // Restore quality only after sustained recovery.
+        // Restore quality only after
+        // sustained performance recovery.
 
         if (
             this.highFPSDuration >= 15 &&
@@ -544,20 +888,21 @@ export class SceneManager {
             this.setQuality(
                 this.qualityIndex + 1
             );
-
         }
-
     }
 
     getPerformance() {
 
-        const info = this.renderer.info;
+        const info =
+            this.renderer.info;
 
         return {
 
-            fps: Math.round(this.fps),
+            fps:
+                Math.round(this.fps),
 
-            quality: this.getQuality(),
+            quality:
+                this.getQuality(),
 
             pixelRatio:
                 this.renderer.getPixelRatio(),
@@ -572,15 +917,16 @@ export class SceneManager {
                 info.memory.geometries,
 
             textures:
-                info.memory.textures
+                info.memory.textures,
 
+            projection:
+                this.getCameraProjection()
         };
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // FRAME RENDERING
-    // -----------------------------------------
+    // =========================================
 
     render(deltaTime = 1 / 60) {
 
@@ -591,22 +937,24 @@ export class SceneManager {
             return;
         }
 
-        this.updatePerformance(deltaTime);
+        this.updatePerformance(
+            deltaTime
+        );
 
         this.renderer.render(
             this.scene,
             this.camera
         );
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // EVENT HANDLING
-    // -----------------------------------------
+    // =========================================
 
     bindEvents() {
 
         this.handleResize = () => {
+
             this.resize();
         };
 
@@ -619,7 +967,6 @@ export class SceneManager {
             console.warn(
                 "Ricochet: WebGL context lost."
             );
-
         };
 
         this.handleContextRestored = () => {
@@ -631,7 +978,6 @@ export class SceneManager {
             console.info(
                 "Ricochet: WebGL context restored."
             );
-
         };
 
         window.addEventListener(
@@ -639,7 +985,9 @@ export class SceneManager {
             this.handleResize
         );
 
-        if (typeof ResizeObserver !== "undefined") {
+        if (
+            typeof ResizeObserver !== "undefined"
+        ) {
 
             this.resizeObserver =
                 new ResizeObserver(
@@ -649,10 +997,10 @@ export class SceneManager {
             this.resizeObserver.observe(
                 this.container
             );
-
         }
 
-        const canvas = this.renderer.domElement;
+        const canvas =
+            this.renderer.domElement;
 
         canvas.addEventListener(
             "webglcontextlost",
@@ -663,12 +1011,11 @@ export class SceneManager {
             "webglcontextrestored",
             this.handleContextRestored
         );
-
     }
 
-    // -----------------------------------------
+    // =========================================
     // CLEANUP
-    // -----------------------------------------
+    // =========================================
 
     dispose() {
 
@@ -683,7 +1030,8 @@ export class SceneManager {
 
         this.resizeObserver?.disconnect();
 
-        const canvas = this.renderer.domElement;
+        const canvas =
+            this.renderer.domElement;
 
         canvas.removeEventListener(
             "webglcontextlost",
@@ -702,16 +1050,18 @@ export class SceneManager {
         this.scene.traverse(object => {
 
             if (object.geometry) {
-                geometries.add(object.geometry);
+
+                geometries.add(
+                    object.geometry
+                );
             }
 
             if (object.material) {
 
-                const list = Array.isArray(
-                    object.material
-                )
-                    ? object.material
-                    : [object.material];
+                const list =
+                    Array.isArray(object.material)
+                        ? object.material
+                        : [object.material];
 
                 for (const material of list) {
 
@@ -723,34 +1073,40 @@ export class SceneManager {
                     ) {
 
                         if (value?.isTexture) {
+
                             textures.add(value);
                         }
-
                     }
-
                 }
-
             }
-
         });
 
         if (this.scene.background?.isTexture) {
-            textures.add(this.scene.background);
+
+            textures.add(
+                this.scene.background
+            );
         }
 
         if (this.scene.environment?.isTexture) {
-            textures.add(this.scene.environment);
+
+            textures.add(
+                this.scene.environment
+            );
         }
 
         for (const geometry of geometries) {
+
             geometry.dispose();
         }
 
         for (const texture of textures) {
+
             texture.dispose();
         }
 
         for (const material of materials) {
+
             material.dispose();
         }
 
@@ -761,13 +1117,14 @@ export class SceneManager {
         this.renderer.dispose();
 
         canvas.remove();
-
     }
-
 }
+
+// =============================================
+// FACTORY
+// =============================================
 
 export function createScene(container) {
 
     return new SceneManager(container);
-
 }
