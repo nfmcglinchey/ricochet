@@ -1,88 +1,216 @@
 /**
  * RICOCHET
  * Application Entry Point
- * Version: 0.0.1
+ * Version: 0.0.2
  *
- * Interface binding, persistent settings,
- * audio, haptics and application startup.
+ * Application initialization, interface integration,
+ * direct combat controls, persistent settings,
+ * sound effects and competition management.
  */
 
-import { CONFIG, VERSION } from "./config.js";
+import { CONFIG } from "./config.js";
 
 import {
   createGame,
   GAME_STATES
 } from "./game.js";
 
-const SETTINGS_KEY = "ricochet.settings.v1";
+const APP_VERSION = "0.0.2";
+
+const STORAGE_KEY = "ricochet.settings.v1";
+
+const DEFAULT_SETTINGS = {
+
+  ...CONFIG.settings,
+
+  difficulty: CONFIG.ai.defaultDifficulty
+
+};
+
+// --------------------------------------------------
+// General utilities
+// --------------------------------------------------
+
+function requireElement(id) {
+
+  const element = document.getElementById(id);
+
+  if (!element) {
+
+    throw new Error(
+      `Required interface element missing: ${id}`
+    );
+  }
+
+  return element;
+}
+
+function setText(element, value) {
+
+  if (!element) return;
+
+  const text = String(value);
+
+  if (element.textContent !== text) {
+
+    element.textContent = text;
+  }
+}
+
+function setVisible(element, visible) {
+
+  if (!element) return;
+
+  element.hidden = !visible;
+}
+
+function setDisabled(element, disabled) {
+
+  if (!element) return;
+
+  element.disabled = Boolean(disabled);
+}
+
+function clamp(value, minimum, maximum) {
+
+  return Math.max(
+    minimum,
+    Math.min(maximum, value)
+  );
+}
+
+function formatTime(seconds) {
+
+  const total = Math.max(
+
+    0,
+
+    Math.ceil(seconds || 0)
+
+  );
+
+  const minutes = Math.floor(total / 60);
+
+  const remaining = total % 60;
+
+  return (
+
+    `${minutes}:` +
+
+    String(remaining).padStart(2, "0")
+
+  );
+}
+
+function ordinal(value) {
+
+  const number = Number(value);
+
+  const lastTwo = number % 100;
+
+  if (lastTwo >= 11 && lastTwo <= 13) {
+
+    return `${number}TH`;
+  }
+
+  switch (number % 10) {
+
+    case 1:
+      return `${number}ST`;
+
+    case 2:
+      return `${number}ND`;
+
+    case 3:
+      return `${number}RD`;
+
+    default:
+      return `${number}TH`;
+  }
+}
 
 // --------------------------------------------------
 // Persistent settings
 // --------------------------------------------------
 
-function loadSettings() {
+function validateSettings(input = {}) {
 
-  const defaults = {
+  const settings = {
 
-    ...CONFIG.settings,
-
-    difficulty:
-      CONFIG.ai.defaultDifficulty
+    ...DEFAULT_SETTINGS
 
   };
 
-  try {
+  if (!input || typeof input !== "object") {
 
-    const raw =
-      localStorage.getItem(SETTINGS_KEY);
+    return settings;
+  }
 
-    if (!raw) return defaults;
+  if (CONFIG.ai.difficulties[input.difficulty]) {
 
-    const saved = JSON.parse(raw);
+    settings.difficulty = input.difficulty;
+  }
 
-    if (!saved || typeof saved !== "object") {
-      return defaults;
+  const booleanKeys = [
+
+    "soundEnabled",
+
+    "hapticsEnabled",
+
+    "trajectoryEnabled",
+
+    "reducedMotion"
+
+  ];
+
+  for (const key of booleanKeys) {
+
+    if (typeof input[key] === "boolean") {
+
+      settings[key] = input[key];
     }
+  }
 
-    const settings = { ...defaults };
+  if (Number.isFinite(input.masterVolume)) {
 
-    for (const key of Object.keys(defaults)) {
+    settings.masterVolume = clamp(
 
-      if (
-        typeof saved[key] ===
-        typeof defaults[key]
-      ) {
-
-        settings[key] = saved[key];
-      }
-    }
-
-    if (
-      !CONFIG.ai.difficulties[
-        settings.difficulty
-      ]
-    ) {
-
-      settings.difficulty =
-        CONFIG.ai.defaultDifficulty;
-    }
-
-    settings.masterVolume = Math.max(
+      input.masterVolume,
 
       0,
 
-      Math.min(
-        1,
-        settings.masterVolume
-      )
+      1
+
+    );
+  }
+
+  return settings;
+}
+
+function loadSettings() {
+
+  try {
+
+    const stored = localStorage.getItem(
+
+      STORAGE_KEY
 
     );
 
-    return settings;
+    if (!stored) {
+
+      return { ...DEFAULT_SETTINGS };
+    }
+
+    return validateSettings(
+
+      JSON.parse(stored)
+
+    );
 
   } catch {
 
-    return defaults;
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
@@ -92,7 +220,7 @@ function saveSettings(settings) {
 
     localStorage.setItem(
 
-      SETTINGS_KEY,
+      STORAGE_KEY,
 
       JSON.stringify(settings)
 
@@ -100,9 +228,8 @@ function saveSettings(settings) {
 
   } catch {
 
-    // Storage may be unavailable
-    // in private browsing environments.
-
+    // Gameplay remains available when
+    // persistent browser storage is blocked.
   }
 }
 
@@ -114,12 +241,13 @@ class AudioEngine {
 
   constructor(settings) {
 
-    this.settings = settings;
+    this.settings = { ...settings };
 
     this.context = null;
+
     this.master = null;
 
-    this.lastSound = new Map();
+    this.lastPlayed = new Map();
 
     this.unavailable = false;
   }
@@ -127,8 +255,11 @@ class AudioEngine {
   async unlock() {
 
     if (
+
       this.unavailable ||
+
       !this.settings.soundEnabled
+
     ) {
       return;
     }
@@ -146,50 +277,51 @@ class AudioEngine {
         if (!AudioContextClass) {
 
           this.unavailable = true;
+
           return;
         }
 
-        this.context =
-          new AudioContextClass();
+        this.context = new AudioContextClass();
 
-        this.master =
-          this.context.createGain();
+        this.master = this.context.createGain();
 
         this.master.gain.value =
+
           this.settings.masterVolume;
 
         this.master.connect(
+
           this.context.destination
+
         );
       }
 
-      if (
-        this.context.state === "suspended"
-      ) {
+      if (this.context.state === "suspended") {
 
         await this.context.resume();
       }
 
     } catch {
 
-      // Retry on a subsequent user gesture.
-
+      // Audio failure must not stop gameplay.
     }
   }
 
   updateSettings(settings) {
 
-    this.settings = settings;
+    this.settings = { ...settings };
 
     if (this.master && this.context) {
 
+      const volume = settings.soundEnabled
+
+        ? settings.masterVolume
+
+        : 0;
+
       this.master.gain.setTargetAtTime(
 
-        settings.soundEnabled
-
-          ? settings.masterVolume
-
-          : 0,
+        volume,
 
         this.context.currentTime,
 
@@ -199,19 +331,7 @@ class AudioEngine {
     }
   }
 
-  tone({
-
-    frequency = 220,
-
-    endFrequency = frequency,
-
-    duration = 0.08,
-
-    volume = 0.12,
-
-    type = "sine"
-
-  } = {}) {
+  allowSound(type, interval = 0.04) {
 
     if (
 
@@ -219,9 +339,51 @@ class AudioEngine {
 
       !this.context ||
 
-      this.context.state !== "running" ||
+      !this.master ||
 
-      !this.master
+      this.context.state !== "running"
+
+    ) {
+
+      return false;
+    }
+
+    const now = this.context.currentTime;
+
+    const previous =
+
+      this.lastPlayed.get(type) ??
+
+      -Infinity;
+
+    if (now - previous < interval) {
+
+      return false;
+    }
+
+    this.lastPlayed.set(type, now);
+
+    return true;
+  }
+
+  tone(
+    frequency,
+    duration = 0.08,
+    volume = 0.15,
+    type = "sine",
+    endFrequency = frequency,
+    delay = 0
+  ) {
+
+    if (
+
+      !this.settings.soundEnabled ||
+
+      !this.context ||
+
+      !this.master ||
+
+      this.context.state !== "running"
 
     ) {
       return;
@@ -230,39 +392,48 @@ class AudioEngine {
     try {
 
       const now =
-        this.context.currentTime;
+
+        this.context.currentTime + delay;
 
       const oscillator =
+
         this.context.createOscillator();
 
       const gain =
+
         this.context.createGain();
 
       oscillator.type = type;
 
       oscillator.frequency.setValueAtTime(
-        frequency,
+
+        Math.max(20, frequency),
+
         now
+
       );
 
       oscillator.frequency.exponentialRampToValueAtTime(
 
-        Math.max(1, endFrequency),
+        Math.max(20, endFrequency),
 
         now + duration
 
       );
 
       gain.gain.setValueAtTime(
+
         0.001,
+
         now
+
       );
 
-      gain.gain.exponentialRampToValueAtTime(
+      gain.gain.linearRampToValueAtTime(
 
         Math.max(0.001, volume),
 
-        now + 0.005
+        now + 0.008
 
       );
 
@@ -280,239 +451,186 @@ class AudioEngine {
 
       oscillator.start(now);
 
-      oscillator.stop(
-        now + duration + 0.01
-      );
+      oscillator.stop(now + duration + 0.01);
 
       oscillator.onended = () => {
 
         oscillator.disconnect();
+
         gain.disconnect();
       };
 
     } catch {
 
-      // Audio failure must not stop gameplay.
-
+      // Ignore isolated audio errors.
     }
   }
 
-  allowSound(name, interval = 40) {
+  countdown() {
 
-    const now = performance.now();
+    if (!this.allowSound("countdown", 0.15)) {
 
-    const previous =
-      this.lastSound.get(name) ??
-      -Infinity;
-
-    if (now - previous < interval) {
-      return false;
+      return;
     }
 
-    this.lastSound.set(name, now);
+    this.tone(
 
-    return true;
+      440,
+
+      0.09,
+
+      0.12,
+
+      "sine"
+
+    );
   }
 
-  play(event) {
+  playEvent(event) {
 
-    if (!this.settings.soundEnabled) {
-      return;
-    }
+    if (!event?.type) return;
 
-    if (!this.allowSound(event.type)) {
-      return;
-    }
+    if (!this.allowSound(event.type)) return;
 
     switch (event.type) {
 
       case "launch":
 
-        this.tone({
-
-          frequency: 180,
-          endFrequency: 95,
-          duration: 0.09,
-          volume: 0.09
-
-        });
+        this.tone(
+          160, 0.08, 0.12, "triangle", 90
+        );
 
         break;
 
       case "fire":
 
-        this.tone({
-
-          frequency: 720,
-          endFrequency: 180,
-          duration: 0.055,
-          volume: 0.07,
-          type: "triangle"
-
-        });
+        this.tone(
+          720, 0.045, 0.09, "triangle", 230
+        );
 
         break;
 
       case "collision":
 
-        this.tone({
-
-          frequency: 110,
-          endFrequency: 65,
-          duration: 0.065,
-          volume: 0.12,
-          type: "triangle"
-
-        });
+        this.tone(
+          115, 0.065, 0.13, "triangle", 65
+        );
 
         break;
 
       case "projectileHit":
 
-        this.tone({
-
-          frequency: 250,
-          endFrequency: 90,
-          duration: 0.07,
-          volume: 0.1
-
-        });
+        this.tone(
+          260, 0.06, 0.11, "triangle", 100
+        );
 
         break;
 
       case "ricochet":
 
-        this.tone({
-
-          frequency: 850,
-          endFrequency: 520,
-          duration: 0.045,
-          volume: 0.045
-
-        });
+        this.tone(
+          1100, 0.035, 0.05, "sine", 550
+        );
 
         break;
 
       case "elimination":
 
-        this.tone({
-
-          frequency: 300,
-          endFrequency: 55,
-          duration: 0.24,
-          volume: 0.15,
-          type: "triangle"
-
-        });
+        this.tone(
+          320, 0.24, 0.15, "triangle", 65
+        );
 
         break;
 
       case "powerupIncoming":
 
-        this.tone({
+        this.tone(
+          520, 0.10, 0.10, "sine"
+        );
 
-          frequency: 440,
-          endFrequency: 660,
-          duration: 0.2,
-          volume: 0.09
-
-        });
+        this.tone(
+          780, 0.12, 0.10, "sine", 780, 0.13
+        );
 
         break;
 
       case "powerupCollected":
 
-        this.tone({
+        this.tone(
+          440, 0.08, 0.12, "sine"
+        );
 
-          frequency: 440,
-          endFrequency: 880,
-          duration: 0.18,
-          volume: 0.12
-
-        });
+        this.tone(
+          660, 0.12, 0.12, "sine", 880, 0.08
+        );
 
         break;
 
       case "powerupActivated":
 
-        this.tone({
-
-          frequency: 220,
-          endFrequency: 880,
-          duration: 0.22,
-          volume: 0.13,
-          type: "triangle"
-
-        });
+        this.tone(
+          330, 0.20, 0.13, "triangle", 990
+        );
 
         break;
 
       case "blast":
 
-        this.tone({
-
-          frequency: 90,
-          endFrequency: 35,
-          duration: 0.3,
-          volume: 0.2,
-          type: "triangle"
-
-        });
+        this.tone(
+          100, 0.22, 0.18, "triangle", 35
+        );
 
         break;
 
       case "shield":
 
-        this.tone({
-
-          frequency: 900,
-          endFrequency: 300,
-          duration: 0.12,
-          volume: 0.08
-
-        });
+        this.tone(
+          900, 0.12, 0.10, "sine", 400
+        );
 
         break;
 
       case "combatStarted":
 
-        this.tone({
-
-          frequency: 520,
-          endFrequency: 780,
-          duration: 0.18,
-          volume: 0.12
-
-        });
+        this.tone(
+          880, 0.15, 0.14, "triangle"
+        );
 
         break;
 
       case "suddenDeath":
 
-        this.tone({
-
-          frequency: 180,
-          endFrequency: 360,
-          duration: 0.35,
-          volume: 0.13,
-          type: "triangle"
-
-        });
+        this.tone(
+          220, 0.30, 0.12, "triangle", 110
+        );
 
         break;
 
       case "roundEnded":
 
+        this.tone(
+          330, 0.12, 0.10, "sine"
+        );
+
+        this.tone(
+          495, 0.16, 0.10, "sine", 495, 0.12
+        );
+
+        break;
+
       case "matchEnded":
 
-        this.tone({
+        this.tone(
+          392, 0.15, 0.12, "sine"
+        );
 
-          frequency: 330,
-          endFrequency: 660,
-          duration: 0.3,
-          volume: 0.12
+        this.tone(
+          523, 0.15, 0.12, "sine", 523, 0.15
+        );
 
-        });
+        this.tone(
+          659, 0.25, 0.12, "sine", 659, 0.30
+        );
 
         break;
     }
@@ -522,13 +640,21 @@ class AudioEngine {
 
     if (this.context) {
 
-      this.context.close().catch(
-        () => {}
-      );
+      try {
+
+        this.context.close().catch(() => {});
+
+      } catch {
+
+        // Ignore cleanup errors.
+      }
     }
 
     this.context = null;
+
     this.master = null;
+
+    this.lastPlayed.clear();
   }
 }
 
@@ -536,12 +662,12 @@ class AudioEngine {
 // Haptic feedback
 // --------------------------------------------------
 
-function vibrate(pattern, settings) {
+function vibrate(settings, pattern) {
 
-  if (
-    !settings.hapticsEnabled ||
-    typeof navigator.vibrate !== "function"
-  ) {
+  if (!settings.hapticsEnabled) return;
+
+  if (typeof navigator.vibrate !== "function") {
+
     return;
   }
 
@@ -551,103 +677,13 @@ function vibrate(pattern, settings) {
 
   } catch {
 
-    // Haptics are optional.
-
+    // Unsupported vibration must not
+    // interrupt the game.
   }
 }
 
 // --------------------------------------------------
-// DOM utilities
-// --------------------------------------------------
-
-function requireElement(id) {
-
-  const element =
-    document.getElementById(id);
-
-  if (!element) {
-
-    throw new Error(
-      `Missing interface element: ${id}`
-    );
-  }
-
-  return element;
-}
-
-function setText(element, value) {
-
-  const text = String(value);
-
-  if (element.textContent !== text) {
-
-    element.textContent = text;
-  }
-}
-
-function setVisible(element, visible) {
-
-  element.hidden = !visible;
-}
-
-function setDisabled(element, disabled) {
-
-  if (element.disabled !== disabled) {
-
-    element.disabled = disabled;
-  }
-}
-
-function formatTime(seconds) {
-
-  const total = Math.max(
-
-    0,
-
-    Math.ceil(seconds)
-
-  );
-
-  const minutes =
-    Math.floor(total / 60);
-
-  const remainder =
-    total % 60;
-
-  return (
-
-    `${minutes}:` +
-
-    String(remainder).padStart(2, "0")
-
-  );
-}
-
-function ordinal(value) {
-
-  const remainder = value % 100;
-
-  if (
-    remainder >= 11 &&
-    remainder <= 13
-  ) {
-
-    return `${value}th`;
-  }
-
-  const suffix = {
-
-    1: "st",
-    2: "nd",
-    3: "rd"
-
-  }[value % 10] ?? "th";
-
-  return `${value}${suffix}`;
-}
-
-// --------------------------------------------------
-// Application interface
+// Main application
 // --------------------------------------------------
 
 class RicochetApp {
@@ -656,22 +692,25 @@ class RicochetApp {
 
     this.settings = loadSettings();
 
-    this.audio =
-      new AudioEngine(this.settings);
+    this.audio = new AudioEngine(
 
-    this.settingsOpen = false;
+      this.settings
 
-    this.announcementUntil = 0;
+    );
 
-    this.lastCountdown = null;
+    this.elements = this.collectElements();
 
     this.lastInterfaceUpdate = 0;
 
-    this.listeners = [];
+    this.lastCountdown = null;
+
+    this.announcementUntil = 0;
+
+    this.settingsOpen = false;
+
+    this.lastSnapshot = null;
 
     this.destroyed = false;
-
-    this.elements = this.collectElements();
 
     this.game = createGame(
 
@@ -683,402 +722,418 @@ class RicochetApp {
 
         onStateChange:
 
-          (state, previous, snapshot) =>
+          (state, previous, snapshot) => {
 
             this.handleStateChange(
+
               state,
+
               previous,
+
               snapshot
-            ),
+
+            );
+          },
 
         onUpdate:
 
-          snapshot =>
-            this.updateInterface(snapshot),
+          snapshot => {
+
+            this.updateInterface(snapshot);
+          },
 
         onEvent:
 
-          event =>
-            this.handleGameEvent(event),
+          event => {
+
+            this.handleGameEvent(event);
+          },
 
         onRoundEnd:
 
-          result =>
-            this.handleRoundEnd(result),
+          result => {
+
+            this.handleRoundEnd(result);
+          },
 
         onMatchEnd:
 
-          result =>
-            this.showResults(result),
+          result => {
+
+            this.handleMatchEnd(result);
+          },
 
         onModeChange:
 
-          mode =>
-            this.updateControlMode(mode),
+          () => {
+
+            this.updateControlMode();
+          },
 
         onError:
 
-          error =>
-            this.showError(error)
+          error => {
+
+            this.handleError(error);
+          }
 
       }
+
     );
+
+    this.game.updateSettings(this.settings);
 
     this.bindEvents();
 
     this.applySettingsToInterface();
 
-    this.updateControlMode("move");
+    this.updateControlMode();
 
     this.updateInterface(
+
       this.game.getSnapshot(),
+
       true
+
     );
 
     this.showMenu();
-
-    console.info(
-      `Ricochet ${VERSION} initialized.`
-    );
   }
 
   // ------------------------------------------------
-  // Interface elements
+  // Interface element collection
   // ------------------------------------------------
 
   collectElements() {
 
     return {
 
-      app:
-        requireElement("app"),
+      app: requireElement("app"),
 
-      canvas:
-        requireElement("game-canvas"),
+      canvas: requireElement("game-canvas"),
 
       roundDisplay:
+
         requireElement("round-display"),
 
       timerDisplay:
+
         requireElement("timer-display"),
 
       pauseButton:
+
         requireElement("pause-button"),
 
-      arenaName:
-        requireElement("arena-name"),
+      scoreboard:
 
-      announcement:
-        requireElement("game-announcement"),
-
-      countdown:
-        requireElement("countdown"),
-
-      playerStatus:
-        requireElement("player-status"),
-
-      movementMeter:
-        requireElement("movement-meter"),
-
-      ammoMeter:
-        requireElement("ammo-meter"),
-
-      ammoCount:
-        requireElement("ammo-count"),
-
-      moveButton:
-        requireElement("move-button"),
-
-      fireButton:
-        requireElement("fire-button"),
-
-      powerupButton:
-        requireElement("powerup-button"),
-
-      powerupSymbol:
-        requireElement("powerup-symbol"),
-
-      powerupName:
-        requireElement("powerup-name"),
-
-      controlHint:
-        requireElement("control-hint"),
-
-      menuOverlay:
-        requireElement("menu-overlay"),
-
-      startButton:
-        requireElement("start-button"),
-
-      practiceButton:
-        requireElement("practice-button"),
-
-      settingsButton:
-        requireElement("settings-button"),
-
-      pauseOverlay:
-        requireElement("pause-overlay"),
-
-      resumeButton:
-        requireElement("resume-button"),
-
-      restartButton:
-        requireElement("restart-button"),
-
-      quitButton:
-        requireElement("quit-button"),
-
-      resultsOverlay:
-        requireElement("results-overlay"),
-
-      resultsTitle:
-        requireElement("results-title"),
-
-      resultsContent:
-        requireElement("results-content"),
-
-      continueButton:
-        requireElement("continue-button"),
-
-      settingsOverlay:
-        requireElement("settings-overlay"),
-
-      difficultySelect:
-        requireElement("difficulty-select"),
-
-      soundToggle:
-        requireElement("sound-toggle"),
-
-      hapticsToggle:
-        requireElement("haptics-toggle"),
-
-      trajectoryToggle:
-        requireElement("trajectory-toggle"),
-
-      settingsBackButton:
-        requireElement("settings-back-button"),
+        requireElement("scoreboard"),
 
       scores:
 
         CONFIG.players.map(
-          player =>
-            requireElement(`score-${player.id}`)
-        )
+
+          player => requireElement(
+
+            `score-${player.id}`
+
+          )
+
+        ),
+
+      arenaName:
+
+        requireElement("arena-name"),
+
+      announcement:
+
+        requireElement("game-announcement"),
+
+      countdown:
+
+        requireElement("countdown"),
+
+      playerStatus:
+
+        requireElement("player-status"),
+
+      movementStatus:
+
+        requireElement("movement-status"),
+
+      movementMeter:
+
+        requireElement("movement-meter"),
+
+      ammoMeter:
+
+        requireElement("ammo-meter"),
+
+      ammoCount:
+
+        requireElement("ammo-count"),
+
+      moveButton:
+
+        document.getElementById("move-button"),
+
+      fireButton:
+
+        requireElement("fire-button"),
+
+      powerupButton:
+
+        requireElement("powerup-button"),
+
+      powerupSymbol:
+
+        requireElement("powerup-symbol"),
+
+      powerupName:
+
+        requireElement("powerup-name"),
+
+      controlHint:
+
+        requireElement("control-hint"),
+
+      menuOverlay:
+
+        requireElement("menu-overlay"),
+
+      startButton:
+
+        requireElement("start-button"),
+
+      practiceButton:
+
+        requireElement("practice-button"),
+
+      settingsButton:
+
+        requireElement("settings-button"),
+
+      pauseOverlay:
+
+        requireElement("pause-overlay"),
+
+      resumeButton:
+
+        requireElement("resume-button"),
+
+      restartButton:
+
+        requireElement("restart-button"),
+
+      quitButton:
+
+        requireElement("quit-button"),
+
+      resultsOverlay:
+
+        requireElement("results-overlay"),
+
+      resultsTitle:
+
+        requireElement("results-title"),
+
+      resultsContent:
+
+        requireElement("results-content"),
+
+      continueButton:
+
+        requireElement("continue-button"),
+
+      settingsOverlay:
+
+        requireElement("settings-overlay"),
+
+      difficultySelect:
+
+        requireElement("difficulty-select"),
+
+      soundToggle:
+
+        requireElement("sound-toggle"),
+
+      hapticsToggle:
+
+        requireElement("haptics-toggle"),
+
+      trajectoryToggle:
+
+        requireElement("trajectory-toggle"),
+
+      settingsBackButton:
+
+        requireElement("settings-back-button")
 
     };
   }
 
   // ------------------------------------------------
-  // Event binding
+  // Event registration
   // ------------------------------------------------
-
-  listen(target, type, handler, options) {
-
-    target.addEventListener(
-      type,
-      handler,
-      options
-    );
-
-    this.listeners.push({
-
-      target,
-      type,
-      handler,
-      options
-
-    });
-  }
 
   bindEvents() {
 
-    const E = this.elements;
+    const e = this.elements;
 
     this.game.bindControlButtons({
 
-      moveButton: E.moveButton,
+      moveButton: null,
 
-      fireButton: E.fireButton,
+      fireButton: e.fireButton,
 
-      powerupButton: E.powerupButton
+      powerupButton: e.powerupButton
 
     });
 
-    this.listen(
-
-      document,
+    document.addEventListener(
 
       "pointerdown",
 
-      () => this.audio.unlock(),
+      () => {
+
+        this.audio.unlock();
+      },
 
       { passive: true }
 
     );
 
-    this.listen(
-
-      E.startButton,
+    e.startButton.addEventListener(
 
       "click",
 
       () => {
 
-        this.audio.unlock();
-
-        this.settingsOpen = false;
-
-        this.game.startMatch();
-
+        this.startCompetition(false);
       }
+
     );
 
-    this.listen(
-
-      E.practiceButton,
+    e.practiceButton.addEventListener(
 
       "click",
 
       () => {
 
-        this.audio.unlock();
-
-        this.settingsOpen = false;
-
-        this.game.startPractice();
-
+        this.startCompetition(true);
       }
-    );
-
-    this.listen(
-
-      E.pauseButton,
-
-      "click",
-
-      () => this.game.togglePause()
 
     );
 
-    this.listen(
-
-      E.resumeButton,
+    e.pauseButton.addEventListener(
 
       "click",
 
       () => {
 
-        this.audio.unlock();
+        this.game.togglePause();
+      }
+
+    );
+
+    e.resumeButton.addEventListener(
+
+      "click",
+
+      () => {
 
         this.game.resume();
-
       }
+
     );
 
-    this.listen(
-
-      E.restartButton,
+    e.restartButton.addEventListener(
 
       "click",
 
-      () => this.game.restartMatch()
+      () => {
+
+        this.restartCompetition();
+      }
 
     );
 
-    this.listen(
-
-      E.quitButton,
+    e.quitButton.addEventListener(
 
       "click",
 
-      () => this.game.quitMatch()
+      () => {
+
+        this.game.quitMatch();
+      }
 
     );
 
-    this.listen(
-
-      E.continueButton,
+    e.continueButton.addEventListener(
 
       "click",
 
-      () => this.game.quitMatch()
+      () => {
+
+        this.game.quitMatch();
+      }
 
     );
 
-    this.listen(
-
-      E.settingsButton,
+    e.settingsButton.addEventListener(
 
       "click",
 
-      () => this.openSettings()
+      () => {
+
+        this.openSettings();
+      }
 
     );
 
-    this.listen(
-
-      E.settingsBackButton,
+    e.settingsBackButton.addEventListener(
 
       "click",
 
-      () => this.closeSettings()
+      () => {
+
+        this.closeSettings();
+      }
 
     );
 
-    const settingsChanged =
-      () => this.readInterfaceSettings();
+    const settingsInputs = [
 
-    this.listen(
+      e.difficultySelect,
 
-      E.difficultySelect,
+      e.soundToggle,
 
-      "change",
+      e.hapticsToggle,
 
-      settingsChanged
+      e.trajectoryToggle
 
-    );
+    ];
 
-    this.listen(
+    for (const input of settingsInputs) {
 
-      E.soundToggle,
+      input.addEventListener(
 
-      "change",
+        "change",
 
-      settingsChanged
+        () => {
 
-    );
+          this.readInterfaceSettings();
+        }
 
-    this.listen(
+      );
+    }
 
-      E.hapticsToggle,
-
-      "change",
-
-      settingsChanged
-
-    );
-
-    this.listen(
-
-      E.trajectoryToggle,
-
-      "change",
-
-      settingsChanged
-
-    );
-
-    this.listen(
-
-      window,
+    document.addEventListener(
 
       "keydown",
 
       event => {
 
-        if (event.key !== "Escape") {
-          return;
-        }
+        if (event.key !== "Escape") return;
 
         if (this.settingsOpen) {
 
@@ -1088,24 +1143,76 @@ class RicochetApp {
 
           this.game.togglePause();
         }
-
       }
+
     );
 
-    this.listen(
-
-      window,
+    window.addEventListener(
 
       "pagehide",
 
       () => {
 
-        this.game.pause();
-
         saveSettings(this.settings);
 
+        const state =
+
+          this.game.getSnapshot().state;
+
+        if (
+
+          state === GAME_STATES.PLAYING ||
+
+          state === GAME_STATES.SUDDEN_DEATH ||
+
+          state === GAME_STATES.COUNTDOWN
+
+        ) {
+
+          this.game.togglePause();
+        }
       }
+
     );
+  }
+
+  // ------------------------------------------------
+  // Competition management
+  // ------------------------------------------------
+
+  startCompetition(practice = false) {
+
+    this.audio.unlock();
+
+    this.settingsOpen = false;
+
+    this.clearAnnouncement();
+
+    this.lastCountdown = null;
+
+    this.hideOverlays();
+
+    this.game.startMatch({
+
+      practice
+
+    });
+  }
+
+  restartCompetition() {
+
+    this.audio.unlock();
+
+    this.clearAnnouncement();
+
+    this.lastCountdown = null;
+
+    this.hideOverlays();
+
+    // Restart the current competition
+    // using its existing arena selection.
+
+    this.game.restartMatch();
   }
 
   // ------------------------------------------------
@@ -1114,15 +1221,15 @@ class RicochetApp {
 
   hideOverlays() {
 
-    const E = this.elements;
+    const e = this.elements;
 
-    setVisible(E.menuOverlay, false);
+    setVisible(e.menuOverlay, false);
 
-    setVisible(E.pauseOverlay, false);
+    setVisible(e.pauseOverlay, false);
 
-    setVisible(E.resultsOverlay, false);
+    setVisible(e.resultsOverlay, false);
 
-    setVisible(E.settingsOverlay, false);
+    setVisible(e.settingsOverlay, false);
   }
 
   showMenu() {
@@ -1131,12 +1238,15 @@ class RicochetApp {
 
     this.hideOverlays();
 
-    setVisible(
-      this.elements.menuOverlay,
-      true
-    );
-
     this.clearAnnouncement();
+
+    setVisible(
+
+      this.elements.menuOverlay,
+
+      true
+
+    );
   }
 
   openSettings() {
@@ -1166,50 +1276,66 @@ class RicochetApp {
   }
 
   // ------------------------------------------------
-  // Settings interface
+  // Settings integration
   // ------------------------------------------------
 
   applySettingsToInterface() {
 
-    const E = this.elements;
+    const e = this.elements;
 
-    E.difficultySelect.value =
+    e.difficultySelect.value =
+
       this.settings.difficulty;
 
-    E.soundToggle.checked =
+    e.soundToggle.checked =
+
       this.settings.soundEnabled;
 
-    E.hapticsToggle.checked =
+    e.hapticsToggle.checked =
+
       this.settings.hapticsEnabled;
 
-    E.trajectoryToggle.checked =
+    e.trajectoryToggle.checked =
+
       this.settings.trajectoryEnabled;
   }
 
   readInterfaceSettings() {
 
-    const E = this.elements;
+    const e = this.elements;
 
-    this.settings =
+    this.settings = validateSettings({
 
-      this.game.updateSettings({
+      ...this.settings,
 
-        difficulty:
-          E.difficultySelect.value,
+      difficulty:
 
-        soundEnabled:
-          E.soundToggle.checked,
+        e.difficultySelect.value,
 
-        hapticsEnabled:
-          E.hapticsToggle.checked,
+      soundEnabled:
 
-        trajectoryEnabled:
-          E.trajectoryToggle.checked
+        e.soundToggle.checked,
 
-      });
+      hapticsEnabled:
+
+        e.hapticsToggle.checked,
+
+      trajectoryEnabled:
+
+        e.trajectoryToggle.checked
+
+    });
+
+    this.game.updateSettings(
+
+      this.settings
+
+    );
 
     this.audio.updateSettings(
+
       this.settings
+
     );
 
     if (this.settings.soundEnabled) {
@@ -1229,8 +1355,6 @@ class RicochetApp {
     previous,
     snapshot
   ) {
-
-    const E = this.elements;
 
     this.hideOverlays();
 
@@ -1253,33 +1377,32 @@ class RicochetApp {
       case GAME_STATES.PLAYING:
 
         if (
-          previous ===
-          GAME_STATES.COUNTDOWN
+
+          previous === GAME_STATES.COUNTDOWN
+
         ) {
 
-          this.announce(
-            "GO",
-            700
-          );
+          this.announce("GO!", 650);
         }
 
         break;
 
       case GAME_STATES.SUDDEN_DEATH:
 
-        this.announce(
-          "SUDDEN DEATH",
-          1800
-        );
+        if (
 
-        break;
+          previous !== GAME_STATES.PAUSED
 
-      case GAME_STATES.PAUSED:
+        ) {
 
-        setVisible(
-          E.pauseOverlay,
-          true
-        );
+          this.announce(
+
+            "SUDDEN DEATH",
+
+            1800
+
+          );
+        }
 
         break;
 
@@ -1289,79 +1412,84 @@ class RicochetApp {
 
         break;
 
-      case GAME_STATES.MATCH_END:
+      case GAME_STATES.PAUSED:
 
         setVisible(
-          E.resultsOverlay,
+
+          this.elements.pauseOverlay,
+
           true
+
         );
+
+        break;
+
+      case GAME_STATES.MATCH_END:
+
+        this.clearAnnouncement();
+
+        if (snapshot?.lastMatchResult) {
+
+          this.showResults(
+
+            snapshot.lastMatchResult
+
+          );
+        }
 
         break;
     }
 
-    this.updateInterface(
-      snapshot,
-      true
-    );
+    if (snapshot) {
+
+      this.updateInterface(
+
+        snapshot,
+
+        true
+
+      );
+    }
   }
 
   // ------------------------------------------------
-  // Control mode
+  // Direct control interface
   // ------------------------------------------------
 
-  updateControlMode(mode) {
+  updateControlMode() {
 
-    const E = this.elements;
+    const e = this.elements;
 
-    const moving = mode === "move";
+    if (e.moveButton) {
 
-    E.moveButton.classList.toggle(
+      e.moveButton.hidden = true;
 
-      "active",
+      e.moveButton.disabled = true;
+    }
 
-      moving
+    e.fireButton.classList.remove(
 
-    );
-
-    E.fireButton.classList.toggle(
-
-      "active",
-
-      !moving
+      "active"
 
     );
 
-    E.moveButton.setAttribute(
+    e.fireButton.removeAttribute(
 
-      "aria-pressed",
-
-      String(moving)
-
-    );
-
-    E.fireButton.setAttribute(
-
-      "aria-pressed",
-
-      String(!moving)
+      "aria-pressed"
 
     );
 
     setText(
 
-      E.controlHint,
+      e.controlHint,
 
-      moving
-
-        ? "Pull back and release to move"
-
-        : "Pull back and release to fire"
+      "Pull back to move and aim. Tap FIRE to shoot."
 
     );
   }
 
   // ------------------------------------------------
-  // Announcements
+  // Temporary announcements
   // ------------------------------------------------
 
   announce(message, duration = 1500) {
@@ -1389,86 +1517,108 @@ class RicochetApp {
 
   clearAnnouncement() {
 
-    setText(
-      this.elements.announcement,
-      ""
-    );
+    this.announcementUntil = 0;
 
     setVisible(
+
       this.elements.announcement,
+
       false
+
     );
 
-    this.announcementUntil = 0;
+    setText(
+
+      this.elements.announcement,
+
+      ""
+
+    );
   }
 
   // ------------------------------------------------
-  // Game events
+  // Gameplay event handling
   // ------------------------------------------------
 
   handleGameEvent(event) {
 
-    this.audio.play(event);
+    if (!event) return;
+
+    this.audio.playEvent(event);
 
     const humanId =
 
-      this.game.getHumanPlayer()?.id;
+      CONFIG.players.find(
+
+        player => player.human
+
+      )?.id ?? 0;
+
+    const isHuman =
+
+      event.playerId === humanId;
 
     switch (event.type) {
 
       case "launch":
 
-        if (event.playerId === humanId) {
+        if (isHuman) {
 
-          vibrate(
-            12,
-            this.settings
-          );
+          vibrate(this.settings, 8);
         }
 
         break;
 
       case "fire":
 
-        if (event.playerId === humanId) {
+        if (isHuman) {
 
-          vibrate(
-            8,
-            this.settings
-          );
+          vibrate(this.settings, 10);
+        }
+
+        break;
+
+      case "collision":
+
+        if (
+
+          event.playerA === humanId ||
+
+          event.playerB === humanId
+
+        ) {
+
+          vibrate(this.settings, 15);
         }
 
         break;
 
       case "projectileHit":
 
-        if (event.playerId === humanId) {
+        if (isHuman) {
 
-          vibrate(
-            25,
-            this.settings
-          );
+          vibrate(this.settings, 20);
         }
 
         break;
 
       case "elimination":
 
-        if (event.playerId === humanId) {
-
-          this.announce(
-
-            "ELIMINATED",
-
-            1500
-
-          );
+        if (isHuman) {
 
           vibrate(
 
-            [35, 30, 35],
+            this.settings,
 
-            this.settings
+            [35, 25, 35]
+
+          );
+
+          this.announce(
+
+            "ELIMINATED — SPECTATING",
+
+            2000
 
           );
         }
@@ -1481,7 +1631,7 @@ class RicochetApp {
 
           "POWER-UP INCOMING",
 
-          1600
+          1800
 
         );
 
@@ -1489,21 +1639,29 @@ class RicochetApp {
 
       case "powerupCollected":
 
-        if (event.playerId === humanId) {
+        if (isHuman) {
+
+          const definition =
+
+            CONFIG.powerups.types[
+
+              event.powerup
+
+            ];
 
           this.announce(
 
-            "POWER-UP READY",
+            `${definition?.name ?? "POWER-UP"} READY`,
 
-            1200
+            1500
 
           );
 
           vibrate(
 
-            [15, 30, 15],
+            this.settings,
 
-            this.settings
+            [15, 30, 15]
 
           );
         }
@@ -1512,25 +1670,22 @@ class RicochetApp {
 
       case "powerupActivated":
 
-        if (event.playerId === humanId) {
+        if (isHuman) {
 
-          const power =
+          const definition =
 
             CONFIG.powerups.types[
+
               event.powerup
+
             ];
 
           this.announce(
 
-            power?.name ?? "POWER-UP",
+            `${definition?.name ?? "POWER-UP"} ACTIVATED`,
 
             1000
 
-          );
-
-          vibrate(
-            30,
-            this.settings
           );
         }
 
@@ -1538,25 +1693,48 @@ class RicochetApp {
 
       case "capsuleLost":
 
-        this.announce(
+        if (event.reason !== "expired") {
 
-          "POWER-UP LOST",
+          this.announce(
 
-          1000
+            "POWER-UP LOST",
 
-        );
+            1000
+
+          );
+        }
 
         break;
     }
   }
 
+  handleRoundEnd(result) {
+
+    if (!result) return;
+
+    this.updateInterface(
+
+      this.game.getSnapshot(),
+
+      true
+
+    );
+  }
+
+  handleMatchEnd(result) {
+
+    if (!result) return;
+
+    this.showResults(result);
+  }
+
   // ------------------------------------------------
-  // Scoreboard
+  // Competition scoreboard
   // ------------------------------------------------
 
-  updateScoreboard(snapshot) {
+  updateScoreboard(players = []) {
 
-    for (const player of snapshot.players) {
+    for (const player of players) {
 
       const element =
 
@@ -1565,17 +1743,22 @@ class RicochetApp {
       if (!element) continue;
 
       setText(
+
         element,
-        player.score
+
+        player.score ?? 0
+
       );
 
-      const container =
+      const card = element.closest(
 
-        element.closest(".player-score");
+        ".player-score"
 
-      if (container) {
+      );
 
-        container.classList.toggle(
+      if (card) {
+
+        card.classList.toggle(
 
           "eliminated",
 
@@ -1587,85 +1770,298 @@ class RicochetApp {
   }
 
   // ------------------------------------------------
-  // Power-up interface
+  // Movement recharge indicator
   // ------------------------------------------------
 
-  updatePowerup(snapshot, active) {
+  updateMovement(human, active) {
 
-    const E = this.elements;
+    const e = this.elements;
 
-    const power =
-      snapshot.human?.powerup;
+    const alive = Boolean(human?.alive);
 
-    const available = Boolean(
+    const charge = clamp(
+
+      human?.movementCharge ?? 0,
+
+      0,
+
+      1
+
+    );
+
+    e.movementMeter.value =
+
+      alive ? charge * 100 : 0;
+
+    const status = e.movementStatus;
+
+    status.classList.remove(
+
+      "ready",
+
+      "recharging",
+
+      "eliminated"
+
+    );
+
+    if (!alive) {
+
+      setText(status, "OUT");
+
+      status.classList.add(
+
+        "eliminated"
+
+      );
+
+    } else if (!active) {
+
+      setText(status, "STANDBY");
+
+    } else if (human.movementReady) {
+
+      setText(status, "READY");
+
+      status.classList.add("ready");
+
+    } else {
+
+      setText(
+
+        status,
+
+        `${Math.floor(charge * 100)}%`
+
+      );
+
+      status.classList.add(
+
+        "recharging"
+
+      );
+    }
+  }
+
+  // ------------------------------------------------
+  // Ammunition and firing availability
+  // ------------------------------------------------
+
+  updateAmmunition(human, active) {
+
+    const e = this.elements;
+
+    const maximum =
+
+      human?.maxAmmo ??
+
+      CONFIG.projectile.maxAmmo;
+
+    const ammunition =
+
+      human?.ammo ?? 0;
+
+    e.ammoMeter.max = maximum;
+
+    e.ammoMeter.value = ammunition;
+
+    setText(
+
+      e.ammoCount,
+
+      `${ammunition}/${maximum}`
+
+    );
+
+    const canFire = Boolean(
 
       active &&
 
-      snapshot.human?.alive &&
+      human?.alive &&
 
-      power?.canActivate
+      ammunition > 0 &&
+
+      human.fireReady
 
     );
 
     setDisabled(
 
-      E.powerupButton,
+      e.fireButton,
 
-      !available
-
-    );
-
-    setText(
-
-      E.powerupSymbol,
-
-      power?.symbol ?? "--"
+      !canFire
 
     );
 
-    let name = "EMPTY";
+    e.fireButton.classList.toggle(
 
-    if (power?.state === "ready") {
+      "recharging",
 
-      name = power.name;
+      Boolean(
 
-    } else if (power?.state === "active") {
+        active &&
 
-      name =
+        human?.alive &&
 
-        power.name +
+        !human.fireReady
 
-        " " +
+      )
 
-        Math.ceil(power.remaining) +
-
-        "s";
-    }
-
-    setText(
-      E.powerupName,
-      name
     );
+  }
 
-    E.powerupButton.classList.toggle(
+  // ------------------------------------------------
+  // Power-up button
+  // ------------------------------------------------
+
+  updatePowerup(human, active) {
+
+    const e = this.elements;
+
+    const button = e.powerupButton;
+
+    const powerup = human?.powerup;
+
+    button.classList.remove(
 
       "ready",
 
-      available
+      "powerup-active"
 
     );
 
-    E.powerupButton.classList.toggle(
+    button.style.removeProperty(
 
-      "powerup-active",
-
-      power?.state === "active"
+      "--powerup-color"
 
     );
 
-    E.powerupSymbol.style.color =
+    button.style.removeProperty(
 
-      power?.color ?? "";
+      "color"
+
+    );
+
+    setDisabled(button, true);
+
+    if (
+
+      !human?.alive ||
+
+      !powerup ||
+
+      powerup.state === "empty"
+
+    ) {
+
+      setText(
+
+        e.powerupSymbol,
+
+        "—"
+
+      );
+
+      setText(
+
+        e.powerupName,
+
+        "POWER-UP"
+
+      );
+
+      return;
+    }
+
+    const definition =
+
+      CONFIG.powerups.types[powerup.type];
+
+    const color =
+
+      powerup.color ??
+
+      definition?.color ??
+
+      CONFIG.rendering.text;
+
+    button.style.setProperty(
+
+      "--powerup-color",
+
+      color
+
+    );
+
+    setText(
+
+      e.powerupSymbol,
+
+      powerup.symbol ??
+
+      definition?.symbol ??
+
+      "?"
+
+    );
+
+    const name =
+
+      powerup.name ??
+
+      definition?.name ??
+
+      "POWER-UP";
+
+    if (powerup.state === "ready") {
+
+      button.classList.add("ready");
+
+      setText(
+
+        e.powerupName,
+
+        name
+
+      );
+
+      setDisabled(
+
+        button,
+
+        !active ||
+
+        !powerup.canActivate
+
+      );
+
+      return;
+    }
+
+    if (powerup.state === "active") {
+
+      button.classList.add(
+
+        "powerup-active"
+
+      );
+
+      const remaining = Math.max(
+
+        0,
+
+        Math.ceil(powerup.remaining ?? 0)
+
+      );
+
+      setText(
+
+        e.powerupName,
+
+        `${name} ${remaining}s`
+
+      );
+    }
   }
 
   // ------------------------------------------------
@@ -1677,13 +2073,17 @@ class RicochetApp {
     force = false
   ) {
 
-    if (!snapshot) return;
+    if (!snapshot || this.destroyed) {
+
+      return;
+    }
 
     const now = performance.now();
 
-    // Limit DOM updates to approximately
-    // 30 per second. Canvas rendering remains
-    // independent of this interface limit.
+    this.lastSnapshot = snapshot;
+
+    // Canvas rendering remains independent.
+    // DOM updates are limited to about 30 FPS.
 
     if (
 
@@ -1692,182 +2092,207 @@ class RicochetApp {
       now - this.lastInterfaceUpdate < 33
 
     ) {
+
       return;
     }
 
     this.lastInterfaceUpdate = now;
 
-    const E = this.elements;
+    const e = this.elements;
+
+    const state = snapshot.state;
 
     const active =
 
-      snapshot.state ===
-        GAME_STATES.PLAYING ||
+      state === GAME_STATES.PLAYING ||
 
-      snapshot.state ===
-        GAME_STATES.SUDDEN_DEATH;
+      state === GAME_STATES.SUDDEN_DEATH;
 
-    const alive = Boolean(
-      snapshot.human?.alive
+    const countdown =
+
+      state === GAME_STATES.COUNTDOWN;
+
+    const pausable =
+
+      active || countdown;
+
+    const round = Math.max(
+
+      1,
+
+      snapshot.round ?? 1
+
     );
 
-    const inMenu =
+    const totalRounds =
 
-      snapshot.state ===
-        GAME_STATES.MENU;
+      snapshot.totalRounds ??
 
-    const inCountdown =
-
-      snapshot.state ===
-        GAME_STATES.COUNTDOWN;
+      CONFIG.match.rounds;
 
     setText(
 
-      E.roundDisplay,
+      e.roundDisplay,
 
-      inMenu
+      snapshot.practice
 
-        ? "RICOCHET"
+        ? "PRACTICE"
 
-        : `ROUND ${snapshot.round}/${snapshot.totalRounds}`
+        : `ROUND ${round} / ${totalRounds}`
 
     );
 
     setText(
 
-      E.timerDisplay,
+      e.timerDisplay,
 
-      formatTime(snapshot.timeRemaining)
+      formatTime(
+
+        snapshot.timeRemaining ??
+
+        CONFIG.match.roundDuration
+
+      )
 
     );
 
-    E.timerDisplay.classList.toggle(
+    e.timerDisplay.classList.toggle(
 
       "urgent",
 
-      snapshot.suddenDeath ||
+      active &&
 
       snapshot.timeRemaining <= 10
 
     );
 
-    setText(
+    e.timerDisplay.classList.toggle(
 
-      E.arenaName,
+      "sudden-death",
 
-      snapshot.arena
-
-    );
-
-    setText(
-
-      E.playerStatus,
-
-      inMenu
-
-        ? "READY"
-
-        : alive
-
-          ? `${snapshot.aliveCount} ALIVE`
-
-          : "SPECTATING"
-
-    );
-
-    this.updateScoreboard(snapshot);
-
-    E.movementMeter.max = 100;
-
-    E.movementMeter.value =
-
-      Math.round(
-
-        (snapshot.human?.movementCharge ?? 0)
-
-        * 100
-
-      );
-
-    E.ammoMeter.max =
-
-      snapshot.human?.maxAmmo ??
-
-      CONFIG.projectile.maxAmmo;
-
-    E.ammoMeter.value =
-
-      snapshot.human?.ammo ?? 0;
-
-    setText(
-
-      E.ammoCount,
-
-      `${snapshot.human?.ammo ?? 0}/${E.ammoMeter.max}`
+      state === GAME_STATES.SUDDEN_DEATH
 
     );
 
     setDisabled(
 
-      E.moveButton,
+      e.pauseButton,
 
-      !active || !alive
-
-    );
-
-    setDisabled(
-
-      E.fireButton,
-
-      !active || !alive
+      !pausable
 
     );
 
-    setDisabled(
+    const arenaName =
 
-      E.pauseButton,
+      typeof snapshot.arena === "string"
 
-      inMenu ||
+        ? snapshot.arena
 
-      snapshot.state ===
-        GAME_STATES.MATCH_END
+        : snapshot.arena?.name;
+
+    setText(
+
+      e.arenaName,
+
+      arenaName ?? ""
+
+    );
+
+    this.updateScoreboard(
+
+      snapshot.players ?? []
+
+    );
+
+    const human = snapshot.human;
+
+    this.updateMovement(
+
+      human,
+
+      active
+
+    );
+
+    this.updateAmmunition(
+
+      human,
+
+      active
 
     );
 
     this.updatePowerup(
-      snapshot,
+
+      human,
+
       active
+
     );
 
-    // Countdown is rendered on the canvas.
-    // Hide the duplicate HTML countdown.
+    // The renderer owns the visual countdown.
 
-    setVisible(
-      E.countdown,
-      false
-    );
+    setVisible(e.countdown, false);
+
+    if (countdown) {
+
+      const value = Math.max(
+
+        1,
+
+        Math.ceil(snapshot.countdown ?? 3)
+
+      );
+
+      if (value !== this.lastCountdown) {
+
+        this.lastCountdown = value;
+
+        this.audio.countdown();
+      }
+
+    } else {
+
+      this.lastCountdown = null;
+    }
 
     if (
 
-      inCountdown &&
+      active &&
 
-      snapshot.countdown !==
-        this.lastCountdown
+      human &&
+
+      !human.alive
 
     ) {
 
-      this.lastCountdown =
-        snapshot.countdown;
+      setText(
 
-      this.audio.tone({
+        e.controlHint,
 
-        frequency: 350,
+        "ELIMINATED — SPECTATING"
 
-        duration: 0.08,
+      );
 
-        volume: 0.08
+    } else if (countdown) {
 
-      });
+      setText(
+
+        e.controlHint,
+
+        "Get ready."
+
+      );
+
+    } else {
+
+      setText(
+
+        e.controlHint,
+
+        "Pull back to move and aim. Tap FIRE to shoot."
+
+      );
     }
 
     if (
@@ -1883,160 +2308,142 @@ class RicochetApp {
   }
 
   // ------------------------------------------------
-  // Round results
-  // ------------------------------------------------
-
-  handleRoundEnd(result) {
-
-    const human = result.placements.find(
-
-      player => player.human
-
-    );
-
-    if (human?.placement === 1) {
-
-      vibrate(
-
-        [20, 40, 20],
-
-        this.settings
-
-      );
-    }
-  }
-
-  // ------------------------------------------------
-  // Final results
+  // Competition results
   // ------------------------------------------------
 
   showResults(result) {
 
-    const E = this.elements;
+    if (!result) return;
+
+    const e = this.elements;
 
     this.hideOverlays();
 
-    const sharedWin =
+    let title = "COMPETITION COMPLETE";
 
-      result.humanWon &&
+    if (result.practice) {
 
-      result.winners.length > 1;
-
-    let title;
-
-    if (sharedWin) {
-
-      title = "MATCH DRAW";
+      title = "PRACTICE COMPLETE";
 
     } else if (result.humanWon) {
 
-      title = result.practice
+      title =
 
-        ? "PRACTICE WON"
+        result.winners?.length > 1
 
-        : "VICTORY";
+          ? "DRAW"
 
-    } else {
+          : "VICTORY";
 
-      title = result.practice
+    } else if (result.humanRank) {
 
-        ? "PRACTICE COMPLETE"
+      title =
 
-        : `${ordinal(result.humanRank).toUpperCase()} PLACE`;
+        `${ordinal(result.humanRank)} PLACE`;
     }
 
     setText(
-      E.resultsTitle,
+
+      e.resultsTitle,
+
       title
+
     );
 
-    E.resultsContent.replaceChildren();
+    e.resultsContent.replaceChildren();
 
-    const summary =
-      document.createElement("p");
+    const standings =
 
-    summary.textContent =
+      result.standings ?? [];
 
-      result.practice
-
-        ? "Practice results"
-
-        : `${result.rounds} rounds complete`;
-
-    summary.style.opacity = "0.7";
-
-    summary.style.marginBottom = "16px";
-
-    E.resultsContent.append(summary);
-
-    for (const player of result.standings) {
+    for (const standing of standings) {
 
       const row =
+
         document.createElement("div");
 
       row.className = "result-row";
 
-      Object.assign(row.style, {
+      const identity = CONFIG.players.find(
 
-        display: "grid",
+        player => player.id === standing.id
 
-        gridTemplateColumns:
-          "36px 1fr auto",
-
-        alignItems: "center",
-
-        gap: "12px",
-
-        padding: "12px 8px",
-
-        borderBottom:
-          "1px solid rgba(128,128,128,0.2)"
-
-      });
-
-      const rank =
-        document.createElement("span");
-
-      rank.textContent =
-        ordinal(player.rank);
-
-      rank.style.opacity = "0.7";
-
-      const name =
-        document.createElement("span");
-
-      name.textContent =
-        player.name;
-
-      name.style.color =
-        player.color;
-
-      name.style.fontWeight = "600";
-
-      const score =
-        document.createElement("strong");
-
-      score.textContent =
-        `${player.score} PTS`;
-
-      if (player.human) {
-
-        row.style.background =
-          "rgba(75,159,232,0.08)";
-      }
-
-      row.append(
-        rank,
-        name,
-        score
       );
 
-      E.resultsContent.append(row);
+      const human =
+
+        standing.human ??
+
+        identity?.human ??
+
+        false;
+
+      if (human) {
+
+        row.classList.add("human");
+      }
+
+      const rank =
+
+        document.createElement("span");
+
+      rank.className = "result-rank";
+
+      rank.textContent =
+
+        ordinal(standing.rank ?? 1);
+
+      const name =
+
+        document.createElement("span");
+
+      name.className = "result-name";
+
+      name.textContent =
+
+        standing.name ??
+
+        identity?.name ??
+
+        "PLAYER";
+
+      name.style.color =
+
+        standing.color ??
+
+        identity?.color ??
+
+        CONFIG.rendering.text;
+
+      const points =
+
+        document.createElement("span");
+
+      points.className = "result-points";
+
+      points.textContent =
+
+        `${standing.score ?? standing.points ?? 0} PTS`;
+
+      row.append(
+
+        rank,
+
+        name,
+
+        points
+
+      );
+
+      e.resultsContent.appendChild(row);
     }
 
     setVisible(
-      E.resultsOverlay,
+
+      e.resultsOverlay,
+
       true
+
     );
   }
 
@@ -2044,21 +2451,18 @@ class RicochetApp {
   // Error handling
   // ------------------------------------------------
 
-  showError(error) {
+  handleError(error) {
 
     console.error(
-      "Ricochet application error:",
-      error
-    );
 
-    this.hideOverlays();
+      "RICOCHET application error:",
+
+      error
+
+    );
 
     showFatalError(error);
   }
-
-  // ------------------------------------------------
-  // Cleanup
-  // ------------------------------------------------
 
   destroy() {
 
@@ -2068,140 +2472,83 @@ class RicochetApp {
 
     saveSettings(this.settings);
 
-    for (const listener of this.listeners) {
+    this.game?.destroy();
 
-      listener.target.removeEventListener(
-
-        listener.type,
-
-        listener.handler,
-
-        listener.options
-
-      );
-    }
-
-    this.listeners = [];
-
-    this.game.destroy();
-
-    this.audio.destroy();
+    this.audio?.destroy();
   }
 }
 
 // --------------------------------------------------
-// Fatal startup error
+// Fatal error display
 // --------------------------------------------------
 
 function showFatalError(error) {
 
-  const existing =
+  if (
 
     document.getElementById(
-      "ricochet-fatal-error"
-    );
 
-  if (existing) existing.remove();
+      "ricochet-fatal-error"
+
+    )
+
+  ) {
+
+    return;
+  }
 
   const overlay =
-    document.createElement("div");
 
-  overlay.id =
-    "ricochet-fatal-error";
+    document.createElement("section");
 
-  overlay.setAttribute(
-    "role",
-    "alert"
-  );
+  overlay.id = "ricochet-fatal-error";
 
-  Object.assign(overlay.style, {
-
-    position: "fixed",
-
-    inset: "0",
-
-    zIndex: "99999",
-
-    background: "#101318",
-
-    color: "#eef1f4",
-
-    display: "flex",
-
-    flexDirection: "column",
-
-    alignItems: "center",
-
-    justifyContent: "center",
-
-    padding: "24px",
-
-    textAlign: "center",
-
-    fontFamily: "system-ui, sans-serif"
-
-  });
+  overlay.className = "fatal-error";
 
   const title =
+
     document.createElement("h2");
 
-  title.textContent =
-    "RICOCHET";
+  title.textContent = "GAME ERROR";
 
   const message =
+
     document.createElement("p");
 
   message.textContent =
-    "The game encountered an error.";
 
-  const details =
-    document.createElement("p");
+    error?.message ??
 
-  details.textContent =
+    "The game could not be initialized.";
 
-    error instanceof Error
+  message.style.color = "#929ca8";
 
-      ? error.message
+  message.style.fontSize = "13px";
 
-      : String(error);
+  message.style.maxWidth = "340px";
 
-  details.style.color = "#929ca8";
+  message.style.overflowWrap = "anywhere";
 
-  details.style.fontSize = "13px";
+  const reload =
 
-  details.style.overflowWrap = "anywhere";
-
-  const button =
     document.createElement("button");
 
-  button.textContent =
-    "RELOAD GAME";
+  reload.className =
 
-  Object.assign(button.style, {
+    "menu-button primary-button";
 
-    padding: "14px 24px",
+  reload.style.maxWidth = "280px";
 
-    marginTop: "20px",
+  reload.textContent = "RELOAD GAME";
 
-    background: "#4b9fe8",
-
-    color: "#101318",
-
-    border: "0",
-
-    borderRadius: "6px",
-
-    fontWeight: "700",
-
-    cursor: "pointer"
-
-  });
-
-  button.addEventListener(
+  reload.addEventListener(
 
     "click",
 
-    () => window.location.reload()
+    () => {
+
+      window.location.reload();
+    }
 
   );
 
@@ -2211,17 +2558,15 @@ function showFatalError(error) {
 
     message,
 
-    details,
-
-    button
+    reload
 
   );
 
-  document.body.append(overlay);
+  document.body.appendChild(overlay);
 }
 
 // --------------------------------------------------
-// Application startup
+// Application initialization
 // --------------------------------------------------
 
 function initialize() {
@@ -2230,30 +2575,25 @@ function initialize() {
 
     const app = new RicochetApp();
 
-    // Development diagnostics.
+    console.info(
+
+      `RICOCHET ${APP_VERSION} initialized.`
+
+    );
 
     if (CONFIG.debug.enabled) {
 
-      window.ricochet = {
-
-        version: VERSION,
-
-        app,
-
-        game: app.game,
-
-        getState:
-
-          () => app.game.getDebugState()
-
-      };
+      window.ricochet = app;
     }
 
   } catch (error) {
 
     console.error(
-      "Ricochet startup failed:",
+
+      "RICOCHET initialization failed:",
+
       error
+
     );
 
     showFatalError(error);
