@@ -1,10 +1,12 @@
 
 /**
  * RICOCHET
- * Version 0.0.4 - Physical World
+ * Version 0.0.4 - Industrial
  *
- * Combat camera, cinematic tracking,
- * elimination sequences and impact feedback.
+ * Cinematic perspective camera.
+ * Responsive arena framing.
+ * Physical elimination tracking.
+ * Adjustable camera projection.
  */
 
 import { THREE } from "./scene.js";
@@ -14,18 +16,16 @@ const C = CONFIG.camera;
 const W = CONFIG.world;
 const F = CONFIG.falling;
 
+const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
+const radians = THREE.MathUtils.degToRad;
+
 export const CAMERA_MODES = Object.freeze({
-
     COMBAT: "combat",
-
     ELIMINATION: "elimination",
-
     IMPACT: "impact",
-
     RETURNING: "returning",
-
     OVERVIEW: "overview"
-
 });
 
 // =============================================
@@ -37,9 +37,7 @@ export class CameraController {
     constructor(sceneManager, arena, playerManager) {
 
         this.sceneManager = sceneManager;
-
         this.arena = arena;
-
         this.playerManager = playerManager;
 
         this.camera = sceneManager.camera;
@@ -49,73 +47,62 @@ export class CameraController {
         this.followedPlayer = null;
 
         this.modeTime = 0;
-
         this.elapsed = 0;
 
         this.combatElevation = C.combatElevation;
-
         this.combatDistance = C.combatDistance;
-
         this.combatViewHeight = C.combatViewHeight;
 
+        this.fieldOfView = C.fieldOfView ?? 35;
+
+        this.autoFrame = C.autoFrameArena ?? true;
+
+        this.combatAzimuth = 0;
+
         this.currentElevation = this.combatElevation;
-
         this.currentDistance = this.combatDistance;
-
         this.currentViewHeight = this.combatViewHeight;
+        this.currentAzimuth = this.combatAzimuth;
 
         this.targetElevation = this.combatElevation;
-
         this.targetDistance = this.combatDistance;
-
         this.targetViewHeight = this.combatViewHeight;
+        this.targetAzimuth = this.combatAzimuth;
 
         this.currentTarget = new THREE.Vector3(
-
             0,
-
             W.platformElevation,
-
             0
-
         );
 
-        this.desiredTarget =
+        this.desiredTarget = this.currentTarget.clone();
 
-            this.currentTarget.clone();
+        this.cameraPosition = new THREE.Vector3();
+        this.impactPosition = new THREE.Vector3();
 
-        this.cameraPosition =
-
-            new THREE.Vector3();
-
-        this.impactPosition =
-
-            new THREE.Vector3();
-
-        this.shakeOffset =
-
-            new THREE.Vector3();
+        this.shakeOffset = new THREE.Vector3();
 
         this.shakeStrength = 0;
-
         this.shakeRemaining = 0;
-
         this.shakeDuration = 0;
 
         this.reducedMotion = false;
-
         this.cinematicsEnabled = true;
-
-        this.screenShakeEnabled =
-
-            C.screenShakeEnabled;
+        this.screenShakeEnabled = C.screenShakeEnabled;
 
         this.finalEliminationSequence = false;
-
         this.sequenceComplete = true;
 
-        this.updateCamera(0);
+        this.frameCache = {
+            key: "",
+            distance: 0
+        };
 
+        this.sceneManager.setCameraFieldOfView(
+            this.fieldOfView
+        );
+
+        this.reset();
     }
 
     // =========================================
@@ -128,26 +115,26 @@ export class CameraController {
 
         if (this.reducedMotion) {
 
-            this.shakeStrength = 0;
+            this.clearShake();
 
-            this.shakeRemaining = 0;
+            if (this.isCinematicActive()) {
 
-            this.shakeOffset.set(0, 0, 0);
-
+                this.returnToCombat();
+            }
         }
-
     }
 
     setCinematicsEnabled(enabled) {
 
         this.cinematicsEnabled = Boolean(enabled);
 
-        if (!this.cinematicsEnabled) {
+        if (
+            !this.cinematicsEnabled &&
+            this.isCinematicActive()
+        ) {
 
             this.returnToCombat();
-
         }
-
     }
 
     setScreenShakeEnabled(enabled) {
@@ -156,66 +143,191 @@ export class CameraController {
 
         if (!this.screenShakeEnabled) {
 
-            this.shakeRemaining = 0;
-
-            this.shakeOffset.set(0, 0, 0);
-
+            this.clearShake();
         }
-
     }
 
     setCombatElevation(degrees) {
 
         if (!Number.isFinite(degrees)) return;
 
-        this.combatElevation =
+        this.combatElevation = clamp(
+            degrees,
+            C.minimumElevation ?? 15,
+            C.maximumElevation ?? 85
+        );
 
-            THREE.MathUtils.clamp(
-
-                degrees,
-
-                35,
-
-                85
-
-            );
-
+        this.invalidateFraming();
     }
 
     setCombatDistance(distance) {
 
         if (!Number.isFinite(distance)) return;
 
-        this.combatDistance =
+        this.combatDistance = clamp(
+            distance,
+            C.minimumDistance ?? 20,
+            C.maximumDistance ?? 180
+        );
 
-            THREE.MathUtils.clamp(
-
-                distance,
-
-                25,
-
-                120
-
-            );
-
+        this.invalidateFraming();
     }
 
     setCombatViewHeight(height) {
 
         if (!Number.isFinite(height)) return;
 
-        this.combatViewHeight =
+        this.combatViewHeight = clamp(
+            height,
+            25,
+            100
+        );
 
-            THREE.MathUtils.clamp(
+        this.invalidateFraming();
+    }
 
-                height,
+    setFieldOfView(degrees) {
 
-                35,
+        if (!Number.isFinite(degrees)) return;
 
-                100
+        this.fieldOfView = clamp(
+            degrees,
+            C.minimumFieldOfView ?? 20,
+            C.maximumFieldOfView ?? 65
+        );
 
+        this.sceneManager.setCameraFieldOfView(
+            this.fieldOfView
+        );
+
+        this.invalidateFraming();
+    }
+
+    setCombatFieldOfView(degrees) {
+
+        this.setFieldOfView(degrees);
+    }
+
+    setProjection(type) {
+
+        this.camera =
+            this.sceneManager.setCameraProjection(
+                type
             );
 
+        this.invalidateFraming();
+
+        this.updateCamera(0);
+    }
+
+    setCameraProjection(type) {
+
+        this.setProjection(type);
+    }
+
+    getProjection() {
+
+        return this.sceneManager.getCameraProjection();
+    }
+
+    setAutoFrame(enabled) {
+
+        this.autoFrame = Boolean(enabled);
+
+        this.invalidateFraming();
+    }
+
+    resetCameraSettings() {
+
+        this.combatElevation = C.combatElevation;
+        this.combatDistance = C.combatDistance;
+        this.combatViewHeight = C.combatViewHeight;
+
+        this.autoFrame = C.autoFrameArena ?? true;
+
+        this.setFieldOfView(
+            C.fieldOfView ?? 35
+        );
+
+        this.setProjection(
+            C.type ?? "perspective"
+        );
+
+        this.invalidateFraming();
+
+        this.reset();
+    }
+
+    // =========================================
+    // FRAMING CACHE
+    // =========================================
+
+    invalidateFraming() {
+
+        this.frameCache.key = "";
+    }
+
+    getCombatFrameDistance() {
+
+        if (!this.autoFrame) {
+
+            return this.combatDistance;
+        }
+
+        const width = Math.max(
+            1,
+            this.sceneManager.width
+        );
+
+        const height = Math.max(
+            1,
+            this.sceneManager.height
+        );
+
+        const key = [
+            width,
+            height,
+            this.combatElevation,
+            this.fieldOfView,
+            this.combatViewHeight,
+            this.combatDistance
+        ].join(":");
+
+        if (key === this.frameCache.key) {
+
+            return this.frameCache.distance;
+        }
+
+        const minimumDistance =
+            this.sceneManager.getArenaFrameDistance(
+                this.combatElevation,
+                this.fieldOfView,
+                C.framingPadding ?? 1.12
+            );
+
+        const zoomFactor =
+            this.combatViewHeight /
+            C.combatViewHeight;
+
+        const distanceFactor =
+            this.combatDistance /
+            C.combatDistance;
+
+        const requestedDistance =
+            minimumDistance *
+            zoomFactor *
+            distanceFactor;
+
+        const distance = Math.max(
+            minimumDistance,
+            requestedDistance
+        );
+
+        this.frameCache.key = key;
+
+        this.frameCache.distance = distance;
+
+        return distance;
     }
 
     // =========================================
@@ -229,7 +341,6 @@ export class CameraController {
         this.mode = mode;
 
         this.modeTime = 0;
-
     }
 
     returnToCombat() {
@@ -241,11 +352,8 @@ export class CameraController {
         this.sequenceComplete = true;
 
         this.setMode(
-
             CAMERA_MODES.RETURNING
-
         );
-
     }
 
     showOverview() {
@@ -257,11 +365,29 @@ export class CameraController {
         this.sequenceComplete = true;
 
         this.setMode(
-
             CAMERA_MODES.OVERVIEW
-
         );
+    }
 
+    // =========================================
+    // ANGULAR INTERPOLATION
+    // =========================================
+
+    shortestAngleDifference(from, to) {
+
+        return Math.atan2(
+            Math.sin(to - from),
+            Math.cos(to - from)
+        );
+    }
+
+    interpolateAngle(from, to, blend) {
+
+        return from +
+            this.shortestAngleDifference(
+                from,
+                to
+            ) * blend;
     }
 
     // =========================================
@@ -269,110 +395,88 @@ export class CameraController {
     // =========================================
 
     followElimination(
-
         player,
-
         finalElimination = false
-
     ) {
 
         if (!player || !player.falling) {
 
             return false;
-
         }
 
         if (
-
             !this.cinematicsEnabled ||
-
             this.reducedMotion
-
         ) {
 
             return false;
-
         }
 
-        // Never interrupt active human combat
-        // to follow an unrelated opponent.
-
         const human =
-
             this.playerManager.getHuman();
 
         if (
-
             !finalElimination &&
-
             human?.alive
-
         ) {
 
             return false;
-
         }
 
         this.followedPlayer = player;
 
         this.finalEliminationSequence =
-
             finalElimination;
 
         this.sequenceComplete = false;
 
         this.setMode(
-
             CAMERA_MODES.ELIMINATION
-
         );
 
         return true;
-
     }
 
     beginImpactSequence(position) {
 
+        if (
+            !position ||
+            !this.cinematicsEnabled ||
+            this.reducedMotion
+        ) {
+
+            this.returnToCombat();
+
+            return;
+        }
+
         this.impactPosition.set(
-
             position.x,
-
             position.y,
-
             position.z
-
         );
 
         this.setMode(
-
             CAMERA_MODES.IMPACT
-
         );
 
-        this.addShake(0.08, 0.18);
-
+        this.addShake(
+            0.10,
+            0.22
+        );
     }
 
     isCinematicActive() {
 
         return (
-
-            this.mode ===
-
-                CAMERA_MODES.ELIMINATION ||
-
-            this.mode ===
-
-                CAMERA_MODES.IMPACT
-
+            this.mode === CAMERA_MODES.ELIMINATION ||
+            this.mode === CAMERA_MODES.IMPACT
         );
-
     }
 
     isSequenceComplete() {
 
         return this.sequenceComplete;
-
     }
 
     // =========================================
@@ -384,9 +488,7 @@ export class CameraController {
         for (const event of events) {
 
             this.handleEvent(event);
-
         }
-
     }
 
     handleEvent(event) {
@@ -398,267 +500,172 @@ export class CameraController {
             case "elimination": {
 
                 const player =
-
                     this.playerManager.getPlayer(
-
                         event.playerId
-
                     );
 
                 if (!player) break;
 
                 const finalElimination =
-
                     event.remainingPlayers <= 1;
 
                 if (
-
                     finalElimination &&
-
                     C.followFinalElimination
-
                 ) {
 
                     this.followElimination(
-
                         player,
-
                         true
-
                     );
 
                 } else if (
-
                     C.followIndividualEliminations ||
-
                     player.human
-
                 ) {
 
                     this.followElimination(
-
                         player,
-
                         false
-
                     );
-
                 }
 
                 break;
-
             }
 
             case "fallImpact": {
 
                 if (
-
                     this.followedPlayer?.id ===
-
                     event.playerId
-
                 ) {
 
                     this.beginImpactSequence({
-
                         x: event.x,
-
                         y: event.y,
-
                         z: event.z
-
                     });
-
                 }
 
                 break;
-
             }
 
             case "projectileHit": {
 
                 const human =
-
                     this.playerManager.getHuman();
 
                 if (event.playerId === human?.id) {
 
-                    const strength =
-
-                        THREE.MathUtils.clamp(
-
-                            (event.strength || 0) /
-
-                                1500,
-
-                            0.025,
-
-                            0.09
-
-                        );
-
-                    this.addShake(
-
-                        strength,
-
-                        0.12
-
+                    const strength = clamp(
+                        (event.strength || 0) / 1500,
+                        0.025,
+                        0.09
                     );
 
+                    this.addShake(
+                        strength,
+                        0.12
+                    );
                 }
 
                 break;
-
             }
 
             case "collision": {
 
                 const human =
-
                     this.playerManager.getHuman();
 
                 if (
-
                     event.playerA === human?.id ||
-
                     event.playerB === human?.id
-
                 ) {
 
-                    const strength =
-
-                        THREE.MathUtils.clamp(
-
-                            (event.strength || 0) /
-
-                                4000,
-
-                            0.015,
-
-                            0.08
-
-                        );
-
-                    this.addShake(
-
-                        strength,
-
-                        0.10
-
+                    const strength = clamp(
+                        (event.strength || 0) / 4000,
+                        0.015,
+                        0.08
                     );
 
+                    this.addShake(
+                        strength,
+                        0.10
+                    );
                 }
 
                 break;
-
             }
 
             case "wallImpact": {
 
                 const human =
-
                     this.playerManager.getHuman();
 
                 if (event.playerId === human?.id) {
 
                     this.addShake(
-
                         0.025,
-
                         0.08
-
                     );
-
                 }
 
                 break;
-
             }
 
             case "doubleRicochet": {
 
                 this.addShake(
-
                     0.035,
-
                     0.10
-
                 );
 
                 break;
-
             }
-
         }
-
     }
 
     // =========================================
-    // COMBAT FRAMING
+    // COMBAT CAMERA
+    //
+    // Fixed orientation during active combat.
+    // Never rotates around individual players.
     // =========================================
 
     updateCombatTarget() {
 
-        const centerX =
-
-            this.arena.center.x;
-
-        const centerZ =
-
-            this.arena.center.y;
-
-        // Keep the camera centered on the arena.
-        // Do not chase individual players during
-        // active combat.
-
         this.desiredTarget.set(
-
-            centerX,
-
+            0,
             W.platformElevation,
-
-            centerZ
-
+            0
         );
 
         this.targetElevation =
-
             this.combatElevation;
 
-        this.targetDistance =
-
-            this.combatDistance;
-
-        // Modest zoom during contraction.
-        // Avoid excessive zoom that could
-        // disorient the player.
-
-        const scale =
-
-            THREE.MathUtils.clamp(
-
-                this.arena.scale,
-
-                0,
-
-                1
-
-            );
-
-        const zoomFactor =
-
-            0.82 + scale * 0.18;
+        this.targetAzimuth =
+            this.combatAzimuth;
 
         this.targetViewHeight =
+            this.combatViewHeight;
 
-            this.combatViewHeight *
+        if (this.camera.isPerspectiveCamera) {
 
-            zoomFactor;
+            this.targetDistance =
+                this.getCombatFrameDistance();
 
+        } else {
+
+            this.targetDistance =
+                this.combatDistance;
+        }
     }
 
     // =========================================
-    // CINEMATIC FALL TRACKING
+    // CINEMATIC TRACKING
+    //
+    // Approach falling competitors from the
+    // exterior of the arena where possible.
     // =========================================
 
     updateEliminationTarget() {
@@ -670,164 +677,122 @@ export class CameraController {
             this.returnToCombat();
 
             return;
-
         }
 
         if (player.impacted) {
 
             this.beginImpactSequence(
-
                 player.position
-
             );
 
             return;
-
         }
 
-        // Follow the actual falling sphere.
-        // No independent animation clock or
-        // modification of gravitational speed.
+        if (!player.falling) {
 
-        const height =
+            this.returnToCombat();
 
-            player.position.y;
+            return;
+        }
 
-        const fallDistance = Math.max(
+        const position = player.position;
 
-            0,
+        const centerX =
+            this.arena.center.x;
 
-            player.fallStartHeight - height
+        const centerZ =
+            this.arena.center.y;
 
+        const relativeX =
+            position.x - centerX;
+
+        const relativeZ =
+            position.z - centerZ;
+
+        const radialDistance = Math.hypot(
+            relativeX,
+            relativeZ
         );
-
-        const fallProgress =
-
-            THREE.MathUtils.clamp(
-
-                fallDistance /
-
-                    W.platformElevation,
-
-                0,
-
-                1
-
-            );
-
-        // Lead the sphere slightly in its
-        // direction of travel.
-
-        const leadTime = 0.10;
-
-        const leadX =
-
-            THREE.MathUtils.clamp(
-
-                player.velocity.x * leadTime,
-
-                -2,
-
-                2
-
-            );
-
-        const leadZ =
-
-            THREE.MathUtils.clamp(
-
-                player.velocity.z * leadTime,
-
-                -2,
-
-                2
-
-            );
 
         this.desiredTarget.set(
-
-            player.position.x + leadX,
-
-            Math.max(
-
-                F.impactElevation + 1,
-
-                height - 1.5
-
-            ),
-
-            player.position.z + leadZ
-
+            position.x,
+            position.y + 0.5,
+            position.z
         );
 
-        // Lower the viewing angle progressively
-        // to reveal the structure beneath the arena.
-
         this.targetElevation =
-
-            THREE.MathUtils.lerp(
-
-                C.cinematicElevation,
-
-                25,
-
-                fallProgress
-
-            );
+            C.cinematicElevation ?? 22;
 
         this.targetDistance =
-
             C.cinematicDistance;
 
-        // Keep enough surrounding architecture
-        // visible to communicate height and speed.
-
         this.targetViewHeight =
+            C.cinematicViewHeight;
 
-            C.cinematicViewHeight +
+        // Position the camera on the exterior
+        // side of the falling competitor.
 
-            fallProgress * 4;
+        if (radialDistance > 2.5) {
 
+            this.targetAzimuth = Math.atan2(
+                relativeX,
+                relativeZ
+            );
+
+        } else {
+
+            this.targetAzimuth =
+                this.currentAzimuth;
+        }
+
+        // Portrait displays require additional
+        // framing room during cinematic tracking.
+
+        const aspect = Math.max(
+            0.01,
+            this.sceneManager.width /
+            this.sceneManager.height
+        );
+
+        if (
+            this.camera.isPerspectiveCamera &&
+            aspect < 0.8
+        ) {
+
+            this.targetDistance *= 1.15;
+        }
     }
 
     // =========================================
-    // IMPACT FRAMING
+    // IMPACT CAMERA
     // =========================================
 
     updateImpactTarget() {
 
-        this.desiredTarget.copy(
-
-            this.impactPosition
-
+        this.desiredTarget.set(
+            this.impactPosition.x,
+            this.impactPosition.y + 1,
+            this.impactPosition.z
         );
 
-        this.desiredTarget.y += 1;
-
-        this.targetElevation = 28;
+        this.targetElevation =
+            C.cinematicElevation ?? 22;
 
         this.targetDistance =
-
             C.cinematicDistance;
 
         this.targetViewHeight =
-
             C.cinematicViewHeight;
 
         if (
-
             this.modeTime >=
-
             F.finalEliminationHold
-
         ) {
 
             this.sequenceComplete = true;
 
             this.returnToCombat();
-
         }
-
     }
 
     // =========================================
@@ -837,275 +802,256 @@ export class CameraController {
     updateOverviewTarget() {
 
         this.desiredTarget.set(
-
             0,
-
             W.platformElevation - 2,
-
             0
-
         );
 
-        this.targetElevation = 48;
+        this.targetElevation = 45;
 
-        this.targetDistance =
-
-            this.combatDistance + 15;
+        this.targetAzimuth =
+            this.combatAzimuth;
 
         this.targetViewHeight =
-
             this.combatViewHeight * 1.25;
 
+        if (this.camera.isPerspectiveCamera) {
+
+            this.targetDistance = Math.max(
+                this.getCombatFrameDistance() * 1.2,
+
+                this.sceneManager.getArenaFrameDistance(
+                    45,
+                    this.fieldOfView,
+                    1.3
+                )
+            );
+
+        } else {
+
+            this.targetDistance =
+                this.combatDistance + 15;
+        }
     }
 
     // =========================================
     // SCREEN SHAKE
     // =========================================
 
-    addShake(strength = 0.05, duration = 0.12) {
+    clearShake() {
+
+        this.shakeStrength = 0;
+
+        this.shakeRemaining = 0;
+
+        this.shakeDuration = 0;
+
+        this.shakeOffset.set(
+            0,
+            0,
+            0
+        );
+    }
+
+    addShake(
+        strength = 0.05,
+        duration = 0.12
+    ) {
 
         if (
-
             !this.screenShakeEnabled ||
-
             this.reducedMotion
-
         ) {
 
             return;
-
         }
 
         this.shakeStrength = Math.min(
-
             C.maximumShake,
 
             Math.max(
-
                 this.shakeStrength,
-
                 strength
-
             )
-
         );
 
         this.shakeDuration = Math.max(
-
             this.shakeRemaining,
-
             duration
-
         );
 
         this.shakeRemaining =
-
             this.shakeDuration;
-
     }
 
     updateShake(dt) {
 
         if (
-
             this.shakeRemaining <= 0 ||
-
-            this.reducedMotion
-
+            this.reducedMotion ||
+            !this.screenShakeEnabled
         ) {
 
-            this.shakeOffset.set(0, 0, 0);
-
-            this.shakeStrength = 0;
+            this.clearShake();
 
             return;
-
         }
 
         this.shakeRemaining = Math.max(
-
             0,
-
             this.shakeRemaining - dt
-
         );
 
         const decay =
-
             this.shakeRemaining /
-
             Math.max(
-
                 0.001,
-
                 this.shakeDuration
-
             );
 
         const amplitude =
-
             this.shakeStrength *
-
-            decay * decay;
-
-        // Small, smooth oscillations rather
-        // than abrupt random camera movement.
+            decay *
+            decay;
 
         this.shakeOffset.set(
 
-            Math.sin(this.elapsed * 97) *
+            Math.sin(
+                this.elapsed * 97
+            ) * amplitude,
 
-                amplitude,
+            Math.cos(
+                this.elapsed * 83
+            ) * amplitude * 0.6,
 
-            Math.cos(this.elapsed * 83) *
-
-                amplitude * 0.6,
-
-            Math.sin(this.elapsed * 71) *
-
-                amplitude
-
+            Math.sin(
+                this.elapsed * 71
+            ) * amplitude
         );
-
     }
 
     // =========================================
-    // SMOOTH CAMERA TRANSITIONS
+    // CAMERA TRANSITIONS
     // =========================================
 
     interpolateCamera(dt) {
 
         let response =
-
-            4 / Math.max(
-
+            4 /
+            Math.max(
                 0.1,
-
                 C.transitionDuration
-
             );
 
         if (
-
             this.mode ===
-
             CAMERA_MODES.ELIMINATION
-
         ) {
 
-            // Faster tracking during free fall
-            // keeps the sphere inside the frame.
-
             response = 9;
-
         }
 
         if (this.reducedMotion) {
 
             response = 15;
-
         }
 
         const blend =
-
-            1 - Math.exp(-response * dt);
+            1 - Math.exp(
+                -response * dt
+            );
 
         this.currentTarget.lerp(
-
             this.desiredTarget,
-
             blend
-
         );
 
-        this.currentElevation =
+        this.currentElevation = lerp(
+            this.currentElevation,
+            this.targetElevation,
+            blend
+        );
 
-            THREE.MathUtils.lerp(
+        this.currentDistance = lerp(
+            this.currentDistance,
+            this.targetDistance,
+            blend
+        );
 
-                this.currentElevation,
+        this.currentViewHeight = lerp(
+            this.currentViewHeight,
+            this.targetViewHeight,
+            blend
+        );
 
-                this.targetElevation,
-
+        this.currentAzimuth =
+            this.interpolateAngle(
+                this.currentAzimuth,
+                this.targetAzimuth,
                 blend
-
-            );
-
-        this.currentDistance =
-
-            THREE.MathUtils.lerp(
-
-                this.currentDistance,
-
-                this.targetDistance,
-
-                blend
-
-            );
-
-        this.currentViewHeight =
-
-            THREE.MathUtils.lerp(
-
-                this.currentViewHeight,
-
-                this.targetViewHeight,
-
-                blend
-
             );
 
         if (
-
             this.mode ===
-
             CAMERA_MODES.RETURNING
-
         ) {
 
             const positionError =
-
                 this.currentTarget.distanceTo(
-
                     this.desiredTarget
-
                 );
 
-            const angleError = Math.abs(
-
+            const elevationError = Math.abs(
                 this.currentElevation -
-
                 this.targetElevation
+            );
 
+            const distanceError = Math.abs(
+                this.currentDistance -
+                this.targetDistance
+            );
+
+            const azimuthError = Math.abs(
+                this.shortestAngleDifference(
+                    this.currentAzimuth,
+                    this.targetAzimuth
+                )
             );
 
             const zoomError = Math.abs(
-
                 this.currentViewHeight -
-
                 this.targetViewHeight
-
             );
 
             if (
-
                 positionError < 0.05 &&
-
-                angleError < 0.1 &&
-
+                elevationError < 0.1 &&
+                distanceError < 0.1 &&
+                azimuthError < 0.005 &&
                 zoomError < 0.1
-
             ) {
 
-                this.setMode(
-
-                    CAMERA_MODES.COMBAT
-
+                this.currentTarget.copy(
+                    this.desiredTarget
                 );
 
+                this.currentElevation =
+                    this.targetElevation;
+
+                this.currentDistance =
+                    this.targetDistance;
+
+                this.currentAzimuth =
+                    this.targetAzimuth;
+
+                this.currentViewHeight =
+                    this.targetViewHeight;
+
+                this.setMode(
+                    CAMERA_MODES.COMBAT
+                );
             }
-
         }
-
     }
 
     // =========================================
@@ -1114,94 +1060,100 @@ export class CameraController {
 
     updateProjection() {
 
+        this.camera =
+            this.sceneManager.camera;
+
         const width = Math.max(
-
             1,
-
             this.sceneManager.width
-
         );
 
         const height = Math.max(
-
             1,
-
             this.sceneManager.height
-
         );
 
-        const aspect = width / height;
+        const aspect =
+            width / height;
+
+        // Perspective projection.
+
+        if (this.camera.isPerspectiveCamera) {
+
+            if (
+                this.camera.aspect !== aspect ||
+                this.camera.fov !== this.fieldOfView
+            ) {
+
+                this.camera.aspect = aspect;
+
+                this.camera.fov =
+                    this.fieldOfView;
+
+                this.camera.updateProjectionMatrix();
+            }
+
+            return;
+        }
+
+        // Orthographic comparison mode.
 
         let viewHeight =
-
             this.currentViewHeight;
 
         if (
-
             this.mode === CAMERA_MODES.COMBAT ||
-
             this.mode === CAMERA_MODES.RETURNING
-
         ) {
 
-            // Ensure the entire playable arena
-            // fits on narrow portrait displays.
-
-            const arenaWidth =
-
-                CONFIG.turbine.radiusX *
-
-                2 *
-
-                this.arena.scale;
-
             const minimumWidth =
-
-                Math.max(
-
-                    12,
-
-                    arenaWidth + 5
-
-                );
+                CONFIG.turbine.radiusX * 2 + 5;
 
             viewHeight = Math.max(
-
                 viewHeight,
-
                 minimumWidth / aspect
-
             );
 
         } else {
 
-            // Maintain sufficient horizontal
-            // visibility during cinematic tracking.
-
             viewHeight = Math.max(
-
                 viewHeight,
-
                 14 / aspect
-
             );
-
         }
 
         const viewWidth =
-
             viewHeight * aspect;
 
-        this.camera.left = -viewWidth / 2;
+        const left =
+            -viewWidth / 2;
 
-        this.camera.right = viewWidth / 2;
+        const right =
+            viewWidth / 2;
 
-        this.camera.top = viewHeight / 2;
+        const top =
+            viewHeight / 2;
 
-        this.camera.bottom = -viewHeight / 2;
+        const bottom =
+            -viewHeight / 2;
 
-        this.camera.updateProjectionMatrix();
+        if (
+            this.camera.left !== left ||
+            this.camera.right !== right ||
+            this.camera.top !== top ||
+            this.camera.bottom !== bottom
+        ) {
 
+            this.camera.left = left;
+
+            this.camera.right = right;
+
+            this.camera.top = top;
+
+            this.camera.bottom = bottom;
+
+            this.camera.updateProjectionMatrix();
+        }
     }
 
     // =========================================
@@ -1210,58 +1162,77 @@ export class CameraController {
 
     updateCamera(dt) {
 
-        const angle =
+        this.camera =
+            this.sceneManager.camera;
 
-            THREE.MathUtils.degToRad(
-
+        const elevation =
+            radians(
                 this.currentElevation
-
             );
+
+        const horizontalDistance =
+            Math.cos(elevation) *
+            this.currentDistance;
+
+        const verticalDistance =
+            Math.sin(elevation) *
+            this.currentDistance;
 
         this.cameraPosition.set(
 
-            this.currentTarget.x,
+            this.currentTarget.x +
+                Math.sin(
+                    this.currentAzimuth
+                ) * horizontalDistance,
 
             this.currentTarget.y +
-
-                Math.sin(angle) *
-
-                this.currentDistance,
+                verticalDistance,
 
             this.currentTarget.z +
-
-                Math.cos(angle) *
-
-                this.currentDistance
-
+                Math.cos(
+                    this.currentAzimuth
+                ) * horizontalDistance
         );
 
         this.cameraPosition.add(
-
             this.shakeOffset
-
         );
 
         this.camera.position.copy(
-
             this.cameraPosition
+        );
 
+        // Keep the camera level.
+        // No roll or Dutch-angle distortion.
+
+        this.camera.up.set(
+            0,
+            1,
+            0
         );
 
         this.camera.lookAt(
-
             this.currentTarget
+        );
 
+        this.camera.updateMatrixWorld(
+            true
         );
 
         this.sceneManager.cameraTarget.copy(
-
             this.currentTarget
-
         );
 
-        this.updateProjection();
+        this.sceneManager.cameraElevation =
+            this.currentElevation;
 
+        this.sceneManager.cameraDistance =
+            this.currentDistance;
+
+        this.sceneManager.cameraViewHeight =
+            this.currentViewHeight;
+
+        this.updateProjection();
     }
 
     // =========================================
@@ -1271,24 +1242,20 @@ export class CameraController {
     update(deltaTime) {
 
         if (
-
             !Number.isFinite(deltaTime) ||
-
             deltaTime < 0
-
         ) {
 
             return;
-
         }
 
         const dt = Math.min(
-
             deltaTime,
-
             0.1
-
         );
+
+        this.camera =
+            this.sceneManager.camera;
 
         this.elapsed += dt;
 
@@ -1322,6 +1289,13 @@ export class CameraController {
 
                 break;
 
+            default:
+
+                this.returnToCombat();
+
+                this.updateCombatTarget();
+
+                break;
         }
 
         this.interpolateCamera(dt);
@@ -1329,7 +1303,6 @@ export class CameraController {
         this.updateShake(dt);
 
         this.updateCamera(dt);
-
     }
 
     // =========================================
@@ -1340,46 +1313,59 @@ export class CameraController {
 
         return {
 
-            mode: this.mode,
+            mode:
+                this.mode,
+
+            projection:
+                this.getProjection(),
 
             elevation:
-
                 this.currentElevation,
 
-            distance:
+            combatElevation:
+                this.combatElevation,
 
+            distance:
                 this.currentDistance,
 
             viewHeight:
-
                 this.currentViewHeight,
 
-            followingPlayer:
+            fieldOfView:
+                this.fieldOfView,
 
+            fov:
+                this.fieldOfView,
+
+            autoFrame:
+                this.autoFrame,
+
+            azimuth:
+                THREE.MathUtils.radToDeg(
+                    this.currentAzimuth
+                ),
+
+            followingPlayer:
                 this.followedPlayer?.id ?? null,
 
             cinematicActive:
-
                 this.isCinematicActive(),
 
             finalElimination:
-
                 this.finalEliminationSequence,
 
             sequenceComplete:
-
                 this.sequenceComplete,
 
             reducedMotion:
-
                 this.reducedMotion,
 
             cinematicsEnabled:
+                this.cinematicsEnabled,
 
-                this.cinematicsEnabled
-
+            screenShakeEnabled:
+                this.screenShakeEnabled
         };
-
     }
 
     // =========================================
@@ -1388,7 +1374,11 @@ export class CameraController {
 
     reset() {
 
-        this.mode = CAMERA_MODES.COMBAT;
+        this.camera =
+            this.sceneManager.camera;
+
+        this.mode =
+            CAMERA_MODES.COMBAT;
 
         this.modeTime = 0;
 
@@ -1400,88 +1390,64 @@ export class CameraController {
 
         this.sequenceComplete = true;
 
-        this.currentElevation =
-
-            this.combatElevation;
-
-        this.currentDistance =
-
-            this.combatDistance;
-
-        this.currentViewHeight =
-
-            this.combatViewHeight;
-
-        this.targetElevation =
-
-            this.combatElevation;
-
-        this.targetDistance =
-
-            this.combatDistance;
-
-        this.targetViewHeight =
-
-            this.combatViewHeight;
+        this.invalidateFraming();
 
         this.currentTarget.set(
-
-            this.arena.center.x,
-
+            0,
             W.platformElevation,
-
-            this.arena.center.y
-
+            0
         );
 
         this.desiredTarget.copy(
-
             this.currentTarget
-
         );
 
-        this.shakeStrength = 0;
+        this.updateCombatTarget();
 
-        this.shakeRemaining = 0;
+        this.currentElevation =
+            this.targetElevation;
 
-        this.shakeDuration = 0;
+        this.currentDistance =
+            this.targetDistance;
 
-        this.shakeOffset.set(0, 0, 0);
+        this.currentViewHeight =
+            this.targetViewHeight;
+
+        this.currentAzimuth =
+            this.targetAzimuth;
+
+        this.clearShake();
 
         this.updateCamera(0);
-
     }
+
+    // =========================================
+    // CLEANUP
+    // =========================================
 
     dispose() {
 
         this.followedPlayer = null;
 
-        this.shakeRemaining = 0;
-
         this.sequenceComplete = true;
 
+        this.clearShake();
     }
-
 }
 
+// =============================================
+// FACTORY
+// =============================================
+
 export function createCamera(
-
     sceneManager,
-
     arena,
-
     playerManager
-
 ) {
 
     return new CameraController(
-
         sceneManager,
-
         arena,
-
         playerManager
-
     );
-
 }
