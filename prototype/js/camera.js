@@ -4,7 +4,8 @@
  * Version 0.0.4 - Industrial
  *
  * Cinematic perspective camera.
- * Responsive arena framing.
+ * Orientation-aware arena framing.
+ * Mobile portrait optimization.
  * Physical elimination tracking.
  * Adjustable camera projection.
  */
@@ -19,13 +20,42 @@ const F = CONFIG.falling;
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
 const radians = THREE.MathUtils.degToRad;
+const degrees = THREE.MathUtils.radToDeg;
+
+// =============================================
+// RESPONSIVE CAMERA SETTINGS
+// =============================================
+
+const RESPONSIVE = Object.freeze({
+
+    portraitAspect: 0.85,
+
+    portraitElevation: 45,
+
+    portraitMinimumFOV: 45,
+
+    portraitMaximumFOV: 65,
+
+    portraitHorizontalFOV: 36,
+
+    portraitFramingPadding: 1.08,
+
+    portraitCinematicDistanceMultiplier: 1.15
+
+});
 
 export const CAMERA_MODES = Object.freeze({
+
     COMBAT: "combat",
+
     ELIMINATION: "elimination",
+
     IMPACT: "impact",
+
     RETURNING: "returning",
+
     OVERVIEW: "overview"
+
 });
 
 // =============================================
@@ -53,21 +83,47 @@ export class CameraController {
         this.combatDistance = C.combatDistance;
         this.combatViewHeight = C.combatViewHeight;
 
+        this.portraitElevation =
+            RESPONSIVE.portraitElevation;
+
         this.fieldOfView = C.fieldOfView ?? 35;
 
         this.autoFrame = C.autoFrameArena ?? true;
 
         this.combatAzimuth = 0;
 
-        this.currentElevation = this.combatElevation;
-        this.currentDistance = this.combatDistance;
-        this.currentViewHeight = this.combatViewHeight;
-        this.currentAzimuth = this.combatAzimuth;
+        this.viewportAspect = 1;
 
-        this.targetElevation = this.combatElevation;
-        this.targetDistance = this.combatDistance;
-        this.targetViewHeight = this.combatViewHeight;
-        this.targetAzimuth = this.combatAzimuth;
+        this.portraitMode = false;
+
+        this.viewportKey = "";
+
+        this.effectiveFieldOfView =
+            this.fieldOfView;
+
+        this.currentElevation =
+            this.combatElevation;
+
+        this.currentDistance =
+            this.combatDistance;
+
+        this.currentViewHeight =
+            this.combatViewHeight;
+
+        this.currentAzimuth =
+            this.combatAzimuth;
+
+        this.targetElevation =
+            this.combatElevation;
+
+        this.targetDistance =
+            this.combatDistance;
+
+        this.targetViewHeight =
+            this.combatViewHeight;
+
+        this.targetAzimuth =
+            this.combatAzimuth;
 
         this.currentTarget = new THREE.Vector3(
             0,
@@ -75,12 +131,17 @@ export class CameraController {
             0
         );
 
-        this.desiredTarget = this.currentTarget.clone();
+        this.desiredTarget =
+            this.currentTarget.clone();
 
-        this.cameraPosition = new THREE.Vector3();
-        this.impactPosition = new THREE.Vector3();
+        this.cameraPosition =
+            new THREE.Vector3();
 
-        this.shakeOffset = new THREE.Vector3();
+        this.impactPosition =
+            new THREE.Vector3();
+
+        this.shakeOffset =
+            new THREE.Vector3();
 
         this.shakeStrength = 0;
         this.shakeRemaining = 0;
@@ -88,7 +149,8 @@ export class CameraController {
 
         this.reducedMotion = false;
         this.cinematicsEnabled = true;
-        this.screenShakeEnabled = C.screenShakeEnabled;
+        this.screenShakeEnabled =
+            C.screenShakeEnabled;
 
         this.finalEliminationSequence = false;
         this.sequenceComplete = true;
@@ -98,11 +160,126 @@ export class CameraController {
             distance: 0
         };
 
+        this.refreshViewport(true);
+
+        this.reset();
+    }
+
+    // =========================================
+    // RESPONSIVE VIEWPORT
+    // =========================================
+
+    refreshViewport(force = false) {
+
+        const width = Math.max(
+            1,
+            this.sceneManager.width
+        );
+
+        const height = Math.max(
+            1,
+            this.sceneManager.height
+        );
+
+        const key = `${width}:${height}`;
+
+        if (!force && key === this.viewportKey) {
+
+            return false;
+        }
+
+        this.viewportKey = key;
+
+        this.viewportAspect =
+            width / height;
+
+        this.portraitMode =
+            this.viewportAspect <
+            RESPONSIVE.portraitAspect;
+
+        this.effectiveFieldOfView =
+            this.calculateEffectiveFOV();
+
         this.sceneManager.setCameraFieldOfView(
+            this.effectiveFieldOfView
+        );
+
+        this.invalidateFraming();
+
+        return true;
+    }
+
+    calculateEffectiveFOV() {
+
+        if (!this.portraitMode) {
+
+            return this.fieldOfView;
+        }
+
+        // Preserve a useful horizontal viewing
+        // angle on narrow portrait displays.
+        //
+        // This prevents the camera from moving
+        // excessively far away from the arena.
+
+        const horizontalFOV = Math.max(
+
+            RESPONSIVE.portraitHorizontalFOV,
+
             this.fieldOfView
         );
 
-        this.reset();
+        const horizontalHalfAngle =
+            radians(horizontalFOV / 2);
+
+        const verticalHalfAngle =
+            Math.atan(
+
+                Math.tan(horizontalHalfAngle) /
+
+                Math.max(
+                    0.01,
+                    this.viewportAspect
+                )
+            );
+
+        const verticalFOV =
+            degrees(verticalHalfAngle * 2);
+
+        return clamp(
+
+            verticalFOV,
+
+            RESPONSIVE.portraitMinimumFOV,
+
+            Math.min(
+                RESPONSIVE.portraitMaximumFOV,
+                C.maximumFieldOfView ?? 65
+            )
+        );
+    }
+
+    getEffectiveCombatElevation() {
+
+        return this.portraitMode
+
+            ? this.portraitElevation
+
+            : this.combatElevation;
+    }
+
+    getEffectiveFieldOfView() {
+
+        return this.effectiveFieldOfView;
+    }
+
+    getFramingPadding() {
+
+        return this.portraitMode
+
+            ? RESPONSIVE.portraitFramingPadding
+
+            : C.framingPadding ?? 1.12;
     }
 
     // =========================================
@@ -126,7 +303,8 @@ export class CameraController {
 
     setCinematicsEnabled(enabled) {
 
-        this.cinematicsEnabled = Boolean(enabled);
+        this.cinematicsEnabled =
+            Boolean(enabled);
 
         if (
             !this.cinematicsEnabled &&
@@ -139,7 +317,8 @@ export class CameraController {
 
     setScreenShakeEnabled(enabled) {
 
-        this.screenShakeEnabled = Boolean(enabled);
+        this.screenShakeEnabled =
+            Boolean(enabled);
 
         if (!this.screenShakeEnabled) {
 
@@ -147,13 +326,45 @@ export class CameraController {
         }
     }
 
-    setCombatElevation(degrees) {
+    setCombatElevation(value) {
 
-        if (!Number.isFinite(degrees)) return;
+        if (!Number.isFinite(value)) return;
 
-        this.combatElevation = clamp(
-            degrees,
+        const elevation = clamp(
+
+            value,
+
             C.minimumElevation ?? 15,
+
+            C.maximumElevation ?? 85
+        );
+
+        // Debug angle adjustments affect the
+        // active orientation without changing
+        // the other orientation's settings.
+
+        if (this.portraitMode) {
+
+            this.portraitElevation = elevation;
+
+        } else {
+
+            this.combatElevation = elevation;
+        }
+
+        this.invalidateFraming();
+    }
+
+    setPortraitElevation(value) {
+
+        if (!Number.isFinite(value)) return;
+
+        this.portraitElevation = clamp(
+
+            value,
+
+            C.minimumElevation ?? 15,
+
             C.maximumElevation ?? 85
         );
 
@@ -165,8 +376,11 @@ export class CameraController {
         if (!Number.isFinite(distance)) return;
 
         this.combatDistance = clamp(
+
             distance,
+
             C.minimumDistance ?? 20,
+
             C.maximumDistance ?? 180
         );
 
@@ -186,26 +400,27 @@ export class CameraController {
         this.invalidateFraming();
     }
 
-    setFieldOfView(degrees) {
+    setFieldOfView(value) {
 
-        if (!Number.isFinite(degrees)) return;
+        if (!Number.isFinite(value)) return;
 
         this.fieldOfView = clamp(
-            degrees,
+
+            value,
+
             C.minimumFieldOfView ?? 20,
+
             C.maximumFieldOfView ?? 65
         );
 
-        this.sceneManager.setCameraFieldOfView(
-            this.fieldOfView
-        );
+        this.refreshViewport(true);
 
         this.invalidateFraming();
     }
 
-    setCombatFieldOfView(degrees) {
+    setCombatFieldOfView(value) {
 
-        this.setFieldOfView(degrees);
+        this.setFieldOfView(value);
     }
 
     setProjection(type) {
@@ -214,6 +429,8 @@ export class CameraController {
             this.sceneManager.setCameraProjection(
                 type
             );
+
+        this.refreshViewport(true);
 
         this.invalidateFraming();
 
@@ -227,7 +444,8 @@ export class CameraController {
 
     getProjection() {
 
-        return this.sceneManager.getCameraProjection();
+        return this.sceneManager
+            .getCameraProjection();
     }
 
     setAutoFrame(enabled) {
@@ -239,11 +457,20 @@ export class CameraController {
 
     resetCameraSettings() {
 
-        this.combatElevation = C.combatElevation;
-        this.combatDistance = C.combatDistance;
-        this.combatViewHeight = C.combatViewHeight;
+        this.combatElevation =
+            C.combatElevation;
 
-        this.autoFrame = C.autoFrameArena ?? true;
+        this.portraitElevation =
+            RESPONSIVE.portraitElevation;
+
+        this.combatDistance =
+            C.combatDistance;
+
+        this.combatViewHeight =
+            C.combatViewHeight;
+
+        this.autoFrame =
+            C.autoFrameArena ?? true;
 
         this.setFieldOfView(
             C.fieldOfView ?? 35
@@ -284,13 +511,31 @@ export class CameraController {
             this.sceneManager.height
         );
 
+        const elevation =
+            this.getEffectiveCombatElevation();
+
+        const fieldOfView =
+            this.getEffectiveFieldOfView();
+
+        const padding =
+            this.getFramingPadding();
+
         const key = [
+
             width,
+
             height,
-            this.combatElevation,
-            this.fieldOfView,
+
+            elevation,
+
+            fieldOfView,
+
+            padding,
+
             this.combatViewHeight,
+
             this.combatDistance
+
         ].join(":");
 
         if (key === this.frameCache.key) {
@@ -300,9 +545,12 @@ export class CameraController {
 
         const minimumDistance =
             this.sceneManager.getArenaFrameDistance(
-                this.combatElevation,
-                this.fieldOfView,
-                C.framingPadding ?? 1.12
+
+                elevation,
+
+                fieldOfView,
+
+                padding
             );
 
         const zoomFactor =
@@ -318,8 +566,13 @@ export class CameraController {
             zoomFactor *
             distanceFactor;
 
+        // Never crop the playable arena while
+        // automatic framing is enabled.
+
         const distance = Math.max(
+
             minimumDistance,
+
             requestedDistance
         );
 
@@ -376,7 +629,9 @@ export class CameraController {
     shortestAngleDifference(from, to) {
 
         return Math.atan2(
+
             Math.sin(to - from),
+
             Math.cos(to - from)
         );
     }
@@ -384,6 +639,7 @@ export class CameraController {
     interpolateAngle(from, to, blend) {
 
         return from +
+
             this.shortestAngleDifference(
                 from,
                 to
@@ -451,8 +707,11 @@ export class CameraController {
         }
 
         this.impactPosition.set(
+
             position.x,
+
             position.y,
+
             position.z
         );
 
@@ -469,8 +728,12 @@ export class CameraController {
     isCinematicActive() {
 
         return (
-            this.mode === CAMERA_MODES.ELIMINATION ||
-            this.mode === CAMERA_MODES.IMPACT
+
+            this.mode ===
+                CAMERA_MODES.ELIMINATION ||
+
+            this.mode ===
+                CAMERA_MODES.IMPACT
         );
     }
 
@@ -520,7 +783,9 @@ export class CameraController {
                     );
 
                 } else if (
+
                     C.followIndividualEliminations ||
+
                     player.human
                 ) {
 
@@ -541,8 +806,11 @@ export class CameraController {
                 ) {
 
                     this.beginImpactSequence({
+
                         x: event.x,
+
                         y: event.y,
+
                         z: event.z
                     });
                 }
@@ -558,8 +826,11 @@ export class CameraController {
                 if (event.playerId === human?.id) {
 
                     const strength = clamp(
+
                         (event.strength || 0) / 1500,
+
                         0.025,
+
                         0.09
                     );
 
@@ -578,13 +849,18 @@ export class CameraController {
                     this.playerManager.getHuman();
 
                 if (
+
                     event.playerA === human?.id ||
+
                     event.playerB === human?.id
                 ) {
 
                     const strength = clamp(
+
                         (event.strength || 0) / 4000,
+
                         0.015,
+
                         0.08
                     );
 
@@ -627,21 +903,21 @@ export class CameraController {
 
     // =========================================
     // COMBAT CAMERA
-    //
-    // Fixed orientation during active combat.
-    // Never rotates around individual players.
     // =========================================
 
     updateCombatTarget() {
 
         this.desiredTarget.set(
+
             0,
+
             W.platformElevation,
+
             0
         );
 
         this.targetElevation =
-            this.combatElevation;
+            this.getEffectiveCombatElevation();
 
         this.targetAzimuth =
             this.combatAzimuth;
@@ -663,14 +939,12 @@ export class CameraController {
 
     // =========================================
     // CINEMATIC TRACKING
-    //
-    // Approach falling competitors from the
-    // exterior of the arena where possible.
     // =========================================
 
     updateEliminationTarget() {
 
-        const player = this.followedPlayer;
+        const player =
+            this.followedPlayer;
 
         if (!player) {
 
@@ -695,7 +969,8 @@ export class CameraController {
             return;
         }
 
-        const position = player.position;
+        const position =
+            player.position;
 
         const centerX =
             this.arena.center.x;
@@ -709,14 +984,18 @@ export class CameraController {
         const relativeZ =
             position.z - centerZ;
 
-        const radialDistance = Math.hypot(
-            relativeX,
-            relativeZ
-        );
+        const radialDistance =
+            Math.hypot(
+                relativeX,
+                relativeZ
+            );
 
         this.desiredTarget.set(
+
             position.x,
+
             position.y + 0.5,
+
             position.z
         );
 
@@ -729,15 +1008,16 @@ export class CameraController {
         this.targetViewHeight =
             C.cinematicViewHeight;
 
-        // Position the camera on the exterior
-        // side of the falling competitor.
+        // Approach falling competitors from
+        // the exterior side of the arena.
 
         if (radialDistance > 2.5) {
 
-            this.targetAzimuth = Math.atan2(
-                relativeX,
-                relativeZ
-            );
+            this.targetAzimuth =
+                Math.atan2(
+                    relativeX,
+                    relativeZ
+                );
 
         } else {
 
@@ -745,21 +1025,14 @@ export class CameraController {
                 this.currentAzimuth;
         }
 
-        // Portrait displays require additional
-        // framing room during cinematic tracking.
-
-        const aspect = Math.max(
-            0.01,
-            this.sceneManager.width /
-            this.sceneManager.height
-        );
-
         if (
             this.camera.isPerspectiveCamera &&
-            aspect < 0.8
+            this.portraitMode
         ) {
 
-            this.targetDistance *= 1.15;
+            this.targetDistance *=
+                RESPONSIVE
+                    .portraitCinematicDistanceMultiplier;
         }
     }
 
@@ -770,8 +1043,11 @@ export class CameraController {
     updateImpactTarget() {
 
         this.desiredTarget.set(
+
             this.impactPosition.x,
+
             this.impactPosition.y + 1,
+
             this.impactPosition.z
         );
 
@@ -783,6 +1059,16 @@ export class CameraController {
 
         this.targetViewHeight =
             C.cinematicViewHeight;
+
+        if (
+            this.camera.isPerspectiveCamera &&
+            this.portraitMode
+        ) {
+
+            this.targetDistance *=
+                RESPONSIVE
+                    .portraitCinematicDistanceMultiplier;
+        }
 
         if (
             this.modeTime >=
@@ -802,8 +1088,11 @@ export class CameraController {
     updateOverviewTarget() {
 
         this.desiredTarget.set(
+
             0,
+
             W.platformElevation - 2,
+
             0
         );
 
@@ -818,11 +1107,15 @@ export class CameraController {
         if (this.camera.isPerspectiveCamera) {
 
             this.targetDistance = Math.max(
+
                 this.getCombatFrameDistance() * 1.2,
 
                 this.sceneManager.getArenaFrameDistance(
+
                     45,
-                    this.fieldOfView,
+
+                    this.getEffectiveFieldOfView(),
+
                     1.3
                 )
             );
@@ -867,16 +1160,21 @@ export class CameraController {
         }
 
         this.shakeStrength = Math.min(
+
             C.maximumShake,
 
             Math.max(
+
                 this.shakeStrength,
+
                 strength
             )
         );
 
         this.shakeDuration = Math.max(
+
             this.shakeRemaining,
+
             duration
         );
 
@@ -887,8 +1185,11 @@ export class CameraController {
     updateShake(dt) {
 
         if (
+
             this.shakeRemaining <= 0 ||
+
             this.reducedMotion ||
+
             !this.screenShakeEnabled
         ) {
 
@@ -898,12 +1199,15 @@ export class CameraController {
         }
 
         this.shakeRemaining = Math.max(
+
             0,
+
             this.shakeRemaining - dt
         );
 
         const decay =
             this.shakeRemaining /
+
             Math.max(
                 0.001,
                 this.shakeDuration
@@ -937,7 +1241,9 @@ export class CameraController {
     interpolateCamera(dt) {
 
         let response =
+
             4 /
+
             Math.max(
                 0.1,
                 C.transitionDuration
@@ -962,32 +1268,46 @@ export class CameraController {
             );
 
         this.currentTarget.lerp(
+
             this.desiredTarget,
+
             blend
         );
 
         this.currentElevation = lerp(
+
             this.currentElevation,
+
             this.targetElevation,
+
             blend
         );
 
         this.currentDistance = lerp(
+
             this.currentDistance,
+
             this.targetDistance,
+
             blend
         );
 
         this.currentViewHeight = lerp(
+
             this.currentViewHeight,
+
             this.targetViewHeight,
+
             blend
         );
 
         this.currentAzimuth =
             this.interpolateAngle(
+
                 this.currentAzimuth,
+
                 this.targetAzimuth,
+
                 blend
             );
 
@@ -1001,57 +1321,80 @@ export class CameraController {
                     this.desiredTarget
                 );
 
-            const elevationError = Math.abs(
-                this.currentElevation -
-                this.targetElevation
-            );
+            const elevationError =
+                Math.abs(
 
-            const distanceError = Math.abs(
-                this.currentDistance -
-                this.targetDistance
-            );
+                    this.currentElevation -
 
-            const azimuthError = Math.abs(
-                this.shortestAngleDifference(
-                    this.currentAzimuth,
-                    this.targetAzimuth
-                )
-            );
+                    this.targetElevation
+                );
 
-            const zoomError = Math.abs(
-                this.currentViewHeight -
-                this.targetViewHeight
-            );
+            const distanceError =
+                Math.abs(
+
+                    this.currentDistance -
+
+                    this.targetDistance
+                );
+
+            const azimuthError =
+                Math.abs(
+
+                    this.shortestAngleDifference(
+
+                        this.currentAzimuth,
+
+                        this.targetAzimuth
+                    )
+                );
+
+            const zoomError =
+                Math.abs(
+
+                    this.currentViewHeight -
+
+                    this.targetViewHeight
+                );
 
             if (
+
                 positionError < 0.05 &&
+
                 elevationError < 0.1 &&
+
                 distanceError < 0.1 &&
+
                 azimuthError < 0.005 &&
+
                 zoomError < 0.1
             ) {
 
-                this.currentTarget.copy(
-                    this.desiredTarget
-                );
-
-                this.currentElevation =
-                    this.targetElevation;
-
-                this.currentDistance =
-                    this.targetDistance;
-
-                this.currentAzimuth =
-                    this.targetAzimuth;
-
-                this.currentViewHeight =
-                    this.targetViewHeight;
+                this.snapToTarget();
 
                 this.setMode(
                     CAMERA_MODES.COMBAT
                 );
             }
         }
+    }
+
+    snapToTarget() {
+
+        this.currentTarget.copy(
+            this.desiredTarget
+        );
+
+        this.currentElevation =
+            this.targetElevation;
+
+        this.currentDistance =
+            this.targetDistance;
+
+        this.currentViewHeight =
+            this.targetViewHeight;
+
+        this.currentAzimuth =
+            this.targetAzimuth;
     }
 
     // =========================================
@@ -1064,12 +1407,16 @@ export class CameraController {
             this.sceneManager.camera;
 
         const width = Math.max(
+
             1,
+
             this.sceneManager.width
         );
 
         const height = Math.max(
+
             1,
+
             this.sceneManager.height
         );
 
@@ -1080,15 +1427,21 @@ export class CameraController {
 
         if (this.camera.isPerspectiveCamera) {
 
+            const effectiveFOV =
+                this.getEffectiveFieldOfView();
+
             if (
+
                 this.camera.aspect !== aspect ||
-                this.camera.fov !== this.fieldOfView
+
+                this.camera.fov !== effectiveFOV
             ) {
 
-                this.camera.aspect = aspect;
+                this.camera.aspect =
+                    aspect;
 
                 this.camera.fov =
-                    this.fieldOfView;
+                    effectiveFOV;
 
                 this.camera.updateProjectionMatrix();
             }
@@ -1102,7 +1455,9 @@ export class CameraController {
             this.currentViewHeight;
 
         if (
+
             this.mode === CAMERA_MODES.COMBAT ||
+
             this.mode === CAMERA_MODES.RETURNING
         ) {
 
@@ -1110,14 +1465,18 @@ export class CameraController {
                 CONFIG.turbine.radiusX * 2 + 5;
 
             viewHeight = Math.max(
+
                 viewHeight,
+
                 minimumWidth / aspect
             );
 
         } else {
 
             viewHeight = Math.max(
+
                 viewHeight,
+
                 14 / aspect
             );
         }
@@ -1138,9 +1497,13 @@ export class CameraController {
             -viewHeight / 2;
 
         if (
+
             this.camera.left !== left ||
+
             this.camera.right !== right ||
+
             this.camera.top !== top ||
+
             this.camera.bottom !== bottom
         ) {
 
@@ -1181,14 +1544,17 @@ export class CameraController {
         this.cameraPosition.set(
 
             this.currentTarget.x +
+
                 Math.sin(
                     this.currentAzimuth
                 ) * horizontalDistance,
 
             this.currentTarget.y +
+
                 verticalDistance,
 
             this.currentTarget.z +
+
                 Math.cos(
                     this.currentAzimuth
                 ) * horizontalDistance
@@ -1202,8 +1568,8 @@ export class CameraController {
             this.cameraPosition
         );
 
-        // Keep the camera level.
-        // No roll or Dutch-angle distortion.
+        // Maintain a level camera without
+        // roll or Dutch-angle distortion.
 
         this.camera.up.set(
             0,
@@ -1242,7 +1608,9 @@ export class CameraController {
     update(deltaTime) {
 
         if (
+
             !Number.isFinite(deltaTime) ||
+
             deltaTime < 0
         ) {
 
@@ -1256,6 +1624,9 @@ export class CameraController {
 
         this.camera =
             this.sceneManager.camera;
+
+        const viewportChanged =
+            this.refreshViewport();
 
         this.elapsed += dt;
 
@@ -1298,7 +1669,25 @@ export class CameraController {
                 break;
         }
 
-        this.interpolateCamera(dt);
+        // Immediately restore safe framing after
+        // a viewport change during active combat.
+        //
+        // Preserve smooth cinematic transitions
+        // during elimination and impact sequences.
+
+        if (
+
+            viewportChanged &&
+
+            this.mode === CAMERA_MODES.COMBAT
+        ) {
+
+            this.snapToTarget();
+
+        } else {
+
+            this.interpolateCamera(dt);
+        }
 
         this.updateShake(dt);
 
@@ -1319,11 +1708,31 @@ export class CameraController {
             projection:
                 this.getProjection(),
 
+            orientation:
+                this.portraitMode
+                    ? "portrait"
+                    : "landscape",
+
+            viewportWidth:
+                this.sceneManager.width,
+
+            viewportHeight:
+                this.sceneManager.height,
+
+            aspect:
+                this.viewportAspect,
+
             elevation:
                 this.currentElevation,
 
             combatElevation:
+                this.getEffectiveCombatElevation(),
+
+            desktopElevation:
                 this.combatElevation,
+
+            portraitElevation:
+                this.portraitElevation,
 
             distance:
                 this.currentDistance,
@@ -1332,16 +1741,22 @@ export class CameraController {
                 this.currentViewHeight,
 
             fieldOfView:
-                this.fieldOfView,
+                this.getEffectiveFieldOfView(),
 
             fov:
+                this.getEffectiveFieldOfView(),
+
+            baseFieldOfView:
                 this.fieldOfView,
+
+            framingPadding:
+                this.getFramingPadding(),
 
             autoFrame:
                 this.autoFrame,
 
             azimuth:
-                THREE.MathUtils.radToDeg(
+                degrees(
                     this.currentAzimuth
                 ),
 
@@ -1390,11 +1805,16 @@ export class CameraController {
 
         this.sequenceComplete = true;
 
+        this.refreshViewport(true);
+
         this.invalidateFraming();
 
         this.currentTarget.set(
+
             0,
+
             W.platformElevation,
+
             0
         );
 
@@ -1404,17 +1824,7 @@ export class CameraController {
 
         this.updateCombatTarget();
 
-        this.currentElevation =
-            this.targetElevation;
-
-        this.currentDistance =
-            this.targetDistance;
-
-        this.currentViewHeight =
-            this.targetViewHeight;
-
-        this.currentAzimuth =
-            this.targetAzimuth;
+        this.snapToTarget();
 
         this.clearShake();
 
@@ -1440,14 +1850,20 @@ export class CameraController {
 // =============================================
 
 export function createCamera(
+
     sceneManager,
+
     arena,
+
     playerManager
 ) {
 
     return new CameraController(
+
         sceneManager,
+
         arena,
+
         playerManager
     );
 }
