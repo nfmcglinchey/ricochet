@@ -5,152 +5,87 @@
  *
  * INDUSTRIAL ENVIRONMENT ENGINE
  *
- * Physically based environment reflections.
- * Atmospheric lighting.
- * Industrial emergency lighting.
- * Deterministic electrical fluctuations.
- *
- * No external HDR or image dependencies.
+ * Concentrated arena illumination.
+ * Dark industrial surroundings.
+ * Improved competitor visibility.
+ * Procedural environment reflections.
+ * Adaptive emergency lighting.
+ * No real-time shadows.
  */
 
 import * as THREE from "../vendor/three.module.js";
 
-// =============================================
-// ENVIRONMENT CONFIGURATION
-// =============================================
-
 const DEFAULTS = Object.freeze({
-
-    backgroundColor: 0x181a1b,
-
-    fogColor: 0x242321,
-
+    backgroundColor: 0x0c0e10,
+    fogColor: 0x17191b,
     fogNear: 45,
-
     fogFar: 135,
-
     exposure: 1.15,
-
-    environmentIntensity: 0.85,
-
-    ambientIntensity: 0.22,
-
-    hemisphereIntensity: 0.75,
-
-    keyIntensity: 3.4,
-
-    fillIntensity: 1.15,
-
+    environmentIntensity: 0.48,
+    ambientIntensity: 0.12,
+    hemisphereIntensity: 0.32,
+    keyIntensity: 8500,
+    fillIntensity: 4200,
     emergencyIntensity: 8,
-
     reactorIntensity: 18,
-
     shadowMapSize: 1024,
-
     platformElevation: 20,
-
     maximumEmergencyLights: 4,
-
     flickerEnabled: true,
-
     seed: 481725
 });
-
-// =============================================
-// ARENA LIGHTING PROFILES
-// =============================================
 
 export const ENVIRONMENT_PROFILES = Object.freeze({
 
     turbine: Object.freeze({
-
-        backgroundColor: 0x181a1b,
-
-        fogColor: 0x292723,
-
-        skyColor: 0xa7b0b4,
-
-        groundColor: 0x514333,
-
-        keyColor: 0xffe0b5,
-
-        fillColor: 0x9aabb8,
-
+        backgroundColor: 0x0c0e10,
+        fogColor: 0x17191b,
+        skyColor: 0xb8c2cb,
+        groundColor: 0x302c27,
+        keyColor: 0xfff2df,
+        fillColor: 0xd7e7ff,
         reactorColor: 0xff8a35,
-
         emergencyColor: 0xd52d18,
-
-        environmentIntensity: 0.85,
-
+        environmentIntensity: 0.48,
         exposure: 1.15
     }),
 
     foundry: Object.freeze({
-
-        backgroundColor: 0x201512,
-
-        fogColor: 0x39251b,
-
+        backgroundColor: 0x140d0b,
+        fogColor: 0x281a14,
         skyColor: 0xb5a69b,
-
         groundColor: 0x66331c,
-
-        keyColor: 0xffc78c,
-
-        fillColor: 0x98918b,
-
+        keyColor: 0xffdfbd,
+        fillColor: 0xbcc6d0,
         reactorColor: 0xff6018,
-
         emergencyColor: 0xff3520,
-
-        environmentIntensity: 0.75,
-
-        exposure: 1.10
+        environmentIntensity: 0.45,
+        exposure: 1.12
     }),
 
     divide: Object.freeze({
-
-        backgroundColor: 0x172022,
-
-        fogColor: 0x293536,
-
+        backgroundColor: 0x0d1416,
+        fogColor: 0x202b2d,
         skyColor: 0xb1c4c7,
-
         groundColor: 0x35413b,
-
-        keyColor: 0xd5e3e1,
-
-        fillColor: 0x829ba7,
-
+        keyColor: 0xe5efee,
+        fillColor: 0xb8d0df,
         reactorColor: 0x8ab7b8,
-
         emergencyColor: 0xc58b30,
-
-        environmentIntensity: 0.95,
-
+        environmentIntensity: 0.55,
         exposure: 1.15
     }),
 
     fracture: Object.freeze({
-
-        backgroundColor: 0x20272c,
-
-        fogColor: 0x3b454b,
-
+        backgroundColor: 0x11181e,
+        fogColor: 0x29333c,
         skyColor: 0xc5d8e4,
-
         groundColor: 0x454b50,
-
-        keyColor: 0xe2eaf0,
-
-        fillColor: 0x9ab5cb,
-
+        keyColor: 0xf0f5fa,
+        fillColor: 0xb4d1eb,
         reactorColor: 0x9cc8de,
-
         emergencyColor: 0xcf4b24,
-
-        environmentIntensity: 1.0,
-
+        environmentIntensity: 0.60,
         exposure: 1.20
     })
 });
@@ -160,7 +95,6 @@ export const ENVIRONMENT_PROFILES = Object.freeze({
 // =============================================
 
 function clamp(value, minimum, maximum) {
-
     return Math.max(
         minimum,
         Math.min(maximum, value)
@@ -199,7 +133,7 @@ function setPosition(object, position) {
 }
 
 // =============================================
-// INDUSTRIAL ENVIRONMENT ENGINE
+// INDUSTRIAL ENVIRONMENT
 // =============================================
 
 export class IndustrialEnvironment {
@@ -210,16 +144,13 @@ export class IndustrialEnvironment {
             !sceneManager?.scene ||
             !sceneManager?.renderer
         ) {
-
             throw new Error(
                 "Industrial environment requires a scene manager."
             );
         }
 
         this.sceneManager = sceneManager;
-
         this.scene = sceneManager.scene;
-
         this.renderer = sceneManager.renderer;
 
         this.settings = {
@@ -231,12 +162,8 @@ export class IndustrialEnvironment {
             options.profile ?? "turbine";
 
         this.profile = {
-
             ...ENVIRONMENT_PROFILES.turbine,
-
-            ...ENVIRONMENT_PROFILES[
-                this.profileName
-            ]
+            ...ENVIRONMENT_PROFILES[this.profileName]
         };
 
         this.random = createRandom(
@@ -244,49 +171,35 @@ export class IndustrialEnvironment {
         );
 
         this.elapsed = 0;
-
         this.enabled = true;
-
         this.disposed = false;
-
         this.warningActive = false;
-
         this.quality = "HIGH";
 
         this.root = new THREE.Group();
-
-        this.root.name =
-            "Industrial Environment Lighting";
+        this.root.name = "Industrial Environment Lighting";
 
         this.emergencyLights = [];
-
         this.originalLights = [];
 
         this.environmentTarget = null;
-
         this.pmremGenerator = null;
-
         this.previousState = null;
 
         this.ambientLight = null;
-
         this.hemisphereLight = null;
-
         this.keyLight = null;
-
         this.fillLight = null;
-
         this.reactorLight = null;
 
         this.reactorBaseIntensity =
             this.settings.reactorIntensity;
 
-        this.reactorPosition =
-            new THREE.Vector3(
-                0,
-                this.settings.platformElevation - 2,
-                0
-            );
+        this.reactorPosition = new THREE.Vector3(
+            0,
+            this.settings.platformElevation - 2,
+            0
+        );
 
         this.initialized = false;
     }
@@ -298,29 +211,24 @@ export class IndustrialEnvironment {
     initialize() {
 
         if (this.disposed) {
-
             throw new Error(
                 "Industrial environment disposed."
             );
         }
 
         if (this.initialized) {
-
             return this;
         }
 
         this.capturePreviousState();
-
         this.scene.add(this.root);
 
         try {
 
             this.disableOriginalLights();
-
+            this.disableRealtimeShadows();
             this.applyAtmosphere();
-
             this.createEnvironmentMap();
-
             this.createLighting();
 
             this.initialized = true;
@@ -330,31 +238,18 @@ export class IndustrialEnvironment {
         } catch (error) {
 
             this.dispose();
-
             throw error;
         }
     }
 
-    // =========================================
-    // PRESERVE ORIGINAL SCENE SETTINGS
-    // =========================================
-
     capturePreviousState() {
 
         this.previousState = {
-
-            background:
-                this.scene.background,
-
-            fog:
-                this.scene.fog,
-
-            environment:
-                this.scene.environment,
-
+            background: this.scene.background,
+            fog: this.scene.fog,
+            environment: this.scene.environment,
             environmentIntensity:
                 this.scene.environmentIntensity,
-
             exposure:
                 this.renderer.toneMappingExposure
         };
@@ -372,18 +267,13 @@ export class IndustrialEnvironment {
 
             while (parent) {
 
-                if (parent === this.root) {
-
-                    return;
-                }
+                if (parent === this.root) return;
 
                 parent = parent.parent;
             }
 
             this.originalLights.push({
-
                 light: object,
-
                 visible: object.visible
             });
 
@@ -394,11 +284,27 @@ export class IndustrialEnvironment {
     restoreOriginalLights() {
 
         for (const entry of this.originalLights) {
-
             entry.light.visible = entry.visible;
         }
 
         this.originalLights.length = 0;
+    }
+
+    disableRealtimeShadows() {
+
+        if (this.renderer.shadowMap) {
+
+            this.renderer.shadowMap.enabled = false;
+            this.renderer.shadowMap.autoUpdate = false;
+            this.renderer.shadowMap.needsUpdate = false;
+        }
+
+        this.root.traverse(object => {
+
+            if (object.isLight) {
+                object.castShadow = false;
+            }
+        });
     }
 
     // =========================================
@@ -408,29 +314,24 @@ export class IndustrialEnvironment {
     applyAtmosphere() {
 
         this.scene.background = new THREE.Color(
-
             this.profile.backgroundColor ??
             this.settings.backgroundColor
         );
 
         this.scene.fog = new THREE.Fog(
-
             this.profile.fogColor ??
             this.settings.fogColor,
-
             this.settings.fogNear,
-
             this.settings.fogFar
         );
 
         this.renderer.toneMappingExposure =
-
             this.profile.exposure ??
             this.settings.exposure;
     }
 
     // =========================================
-    // PROCEDURAL HDR ENVIRONMENT
+    // PROCEDURAL ENVIRONMENT REFLECTIONS
     // =========================================
 
     createEnvironmentMap() {
@@ -438,7 +339,7 @@ export class IndustrialEnvironment {
         const studio = new THREE.Scene();
 
         studio.background = new THREE.Color(
-            0x77736c
+            0x24272a
         );
 
         const resources = [];
@@ -459,11 +360,8 @@ export class IndustrialEnvironment {
 
             const material =
                 new THREE.MeshBasicMaterial({
-
                     color,
-
                     side: THREE.DoubleSide,
-
                     toneMapped: false
                 });
 
@@ -492,94 +390,70 @@ export class IndustrialEnvironment {
 
         try {
 
-            // Large overhead industrial opening.
+            // Bright overhead industrial fixtures.
 
             addPanel(
-
                 14,
                 22,
-
                 { x: -3, y: 14, z: 1 },
-
                 this.profile.skyColor,
-
-                2.4
+                3.2
             );
 
-            // Warm side opening.
+            // Warm reflected steel.
 
             addPanel(
-
                 8,
                 15,
-
                 { x: -13, y: 4, z: 3 },
-
                 this.profile.keyColor,
-
-                1.5
+                0.85
             );
 
-            // Cool reflected daylight.
+            // Cool competitor rim reflections.
 
             addPanel(
-
                 10,
                 18,
-
                 { x: 14, y: 3, z: -5 },
-
                 this.profile.fillColor,
-
-                0.8
+                1.4
             );
 
-            // Dim structural surfaces.
+            // Dark structural surroundings.
 
             addPanel(
-
                 22,
                 20,
-
                 { x: 0, y: 0, z: -15 },
-
-                0x55514b,
-
-                0.40
+                0x343331,
+                0.18
             );
 
-            // Dark floor reflection.
+            // Minimal floor reflection.
 
             addPanel(
-
                 30,
                 30,
-
                 { x: 0, y: -12, z: 0 },
-
                 this.profile.groundColor,
-
-                0.30
+                0.10
             );
 
-            // Narrow industrial overhead strips.
+            // Narrow highlights for mechanical surfaces.
 
             for (let i = 0; i < 3; i++) {
 
                 addPanel(
-
                     0.7,
                     12,
-
                     {
                         x: -7 + i * 7,
                         y: 10,
                         z: -2
                     },
-
-                    0xffe8ce,
-
-                    3.5
+                    0xfff2df,
+                    4.5
                 );
             }
 
@@ -608,7 +482,6 @@ export class IndustrialEnvironment {
                 target.texture;
 
             this.scene.environmentIntensity =
-
                 this.profile.environmentIntensity ??
                 this.settings.environmentIntensity;
 
@@ -617,7 +490,6 @@ export class IndustrialEnvironment {
         } finally {
 
             for (const resource of resources) {
-
                 resource.dispose();
             }
 
@@ -634,129 +506,100 @@ export class IndustrialEnvironment {
         const elevation =
             this.settings.platformElevation;
 
-        // Low ambient illumination.
+        // Low global illumination.
+        // Structural surfaces remain visible,
+        // but no longer compete with the arena.
 
         this.ambientLight =
             new THREE.AmbientLight(
-
-                0xd1cbc1,
-
-                this.settings.ambientIntensity
+                0xd5dce4,
+                Math.min(
+                    this.settings.ambientIntensity,
+                    0.15
+                )
             );
 
-        this.root.add(
-            this.ambientLight
-        );
-
-        // Indirect illumination from the
-        // surrounding industrial structure.
+        this.root.add(this.ambientLight);
 
         this.hemisphereLight =
             new THREE.HemisphereLight(
-
                 this.profile.skyColor,
-
                 this.profile.groundColor,
-
-                this.settings.hemisphereIntensity
+                Math.min(
+                    this.settings.hemisphereIntensity,
+                    0.40
+                )
             );
 
-        this.root.add(
-            this.hemisphereLight
+        this.root.add(this.hemisphereLight);
+
+        // Main arena floodlight.
+        // Localized illumination replaces
+        // the previous global directional light.
+        //
+        // Distance attenuation reduces lighting
+        // on the floor and surrounding facility.
+
+        const keyIntensity =
+            this.settings.keyIntensity > 100
+                ? this.settings.keyIntensity
+                : this.settings.keyIntensity * 2500;
+
+        this.keyLight = new THREE.SpotLight(
+            this.profile.keyColor,
+            keyIntensity,
+            85,
+            Math.PI / 4,
+            0.45,
+            2
         );
 
-        // Dominant overhead light.
-
-        this.keyLight =
-            new THREE.DirectionalLight(
-
-                this.profile.keyColor,
-
-                this.settings.keyIntensity
-            );
-
         this.keyLight.position.set(
-
-            -24,
-
+            -8,
             elevation + 35,
-
-            16
+            5
         );
 
         this.keyLight.target.position.set(
-
             0,
-
             elevation,
-
             0
         );
 
-        this.keyLight.castShadow =
-            this.renderer.shadowMap.enabled;
-
-        const shadow =
-            this.keyLight.shadow;
-
-        shadow.mapSize.set(
-
-            this.settings.shadowMapSize,
-
-            this.settings.shadowMapSize
-        );
-
-        shadow.camera.left = -30;
-
-        shadow.camera.right = 30;
-
-        shadow.camera.top = 30;
-
-        shadow.camera.bottom = -30;
-
-        shadow.camera.near = 0.5;
-
-        shadow.camera.far = 110;
-
-        shadow.bias = -0.0002;
-
-        shadow.normalBias = 0.035;
-
-        shadow.radius = 2;
-
-        shadow.camera.updateProjectionMatrix();
+        this.keyLight.castShadow = false;
 
         this.root.add(
             this.keyLight,
             this.keyLight.target
         );
 
-        // Opposing fill light prevents
-        // competitors from becoming unreadable.
+        // Opposing floodlight.
+        // Neutral illumination preserves
+        // player identification colors.
 
-        this.fillLight =
-            new THREE.DirectionalLight(
+        const fillIntensity =
+            this.settings.fillIntensity > 100
+                ? this.settings.fillIntensity
+                : this.settings.fillIntensity * 3650;
 
-                this.profile.fillColor,
-
-                this.settings.fillIntensity
-            );
+        this.fillLight = new THREE.SpotLight(
+            this.profile.fillColor,
+            fillIntensity,
+            65,
+            Math.PI / 3.5,
+            0.55,
+            2
+        );
 
         this.fillLight.position.set(
-
-            18,
-
-            elevation + 14,
-
-            -24
+            7,
+            elevation + 25,
+            -10
         );
 
         this.fillLight.target.position.set(
-
             0,
-
             elevation,
-
             0
         );
 
@@ -767,17 +610,13 @@ export class IndustrialEnvironment {
             this.fillLight.target
         );
 
-        // Local reactor illumination.
+        // Reactor glow beneath the arena.
 
         this.reactorLight =
             new THREE.PointLight(
-
                 this.profile.reactorColor,
-
                 this.reactorBaseIntensity,
-
                 18,
-
                 2
             );
 
@@ -787,13 +626,13 @@ export class IndustrialEnvironment {
 
         this.reactorLight.castShadow = false;
 
-        this.root.add(
-            this.reactorLight
-        );
+        this.root.add(this.reactorLight);
+
+        this.disableRealtimeShadows();
     }
 
     // =========================================
-    // EMERGENCY LIGHT SOURCES
+    // EMERGENCY LIGHTS
     // =========================================
 
     addEmergencyLight(
@@ -802,7 +641,6 @@ export class IndustrialEnvironment {
     ) {
 
         if (this.disposed) {
-
             return null;
         }
 
@@ -810,28 +648,21 @@ export class IndustrialEnvironment {
             this.emergencyLights.length >=
             this.settings.maximumEmergencyLights
         ) {
-
             return null;
         }
 
         const intensity =
-
             options.intensity ??
             this.settings.emergencyIntensity;
 
         const color =
-
             options.color ??
             this.profile.emergencyColor;
 
         const light = new THREE.PointLight(
-
             color,
-
             intensity,
-
             options.distance ?? 9,
-
             2
         );
 
@@ -842,28 +673,15 @@ export class IndustrialEnvironment {
         this.root.add(light);
 
         const entry = {
-
             light,
-
             baseIntensity: intensity,
-
-            phase:
-                this.random() * Math.PI * 2,
-
-            flicker:
-                options.flicker ?? true,
-
-            warningOnly:
-                options.warningOnly ?? false,
-
+            phase: this.random() * Math.PI * 2,
+            flicker: options.flicker ?? true,
+            warningOnly: options.warningOnly ?? false,
             malfunctioning:
                 options.malfunctioning ?? false,
-
             blackoutRemaining: 0,
-
-            nextFailure:
-                3 + this.random() * 12,
-
+            nextFailure: 3 + this.random() * 12,
             enabled: true
         };
 
@@ -873,7 +691,6 @@ export class IndustrialEnvironment {
             entry.warningOnly &&
             !this.warningActive
         ) {
-
             light.intensity = 0;
         }
 
@@ -884,12 +701,10 @@ export class IndustrialEnvironment {
 
         const index =
             this.emergencyLights.findIndex(
-
                 entry => entry.light === light
             );
 
         if (index < 0) {
-
             return false;
         }
 
@@ -939,6 +754,8 @@ export class IndustrialEnvironment {
 
     setReactorIntensity(value) {
 
+        if (!Number.isFinite(value)) return;
+
         this.reactorBaseIntensity =
             Math.max(0, value);
 
@@ -951,9 +768,7 @@ export class IndustrialEnvironment {
 
     setReactorColor(color) {
 
-        this.reactorLight?.color.set(
-            color
-        );
+        this.reactorLight?.color.set(color);
     }
 
     // =========================================
@@ -984,20 +799,12 @@ export class IndustrialEnvironment {
             !["LOW", "MEDIUM", "HIGH"]
                 .includes(normalized)
         ) {
-
             return;
         }
 
         this.quality = normalized;
 
-        if (this.keyLight) {
-
-            this.keyLight.castShadow =
-
-                normalized !== "LOW" &&
-
-                this.renderer.shadowMap.enabled;
-        }
+        this.disableRealtimeShadows();
     }
 
     getLightBudget() {
@@ -1005,15 +812,12 @@ export class IndustrialEnvironment {
         switch (this.quality) {
 
             case "LOW":
-
                 return 1;
 
             case "MEDIUM":
-
                 return 2;
 
             default:
-
                 return this.settings
                     .maximumEmergencyLights;
         }
@@ -1036,7 +840,6 @@ export class IndustrialEnvironment {
         }
 
         if (name === this.profileName) {
-
             return;
         }
 
@@ -1047,12 +850,10 @@ export class IndustrialEnvironment {
         };
 
         if (!this.initialized) {
-
             return;
         }
 
         this.applyAtmosphere();
-
         this.createEnvironmentMap();
 
         this.hemisphereLight?.color.set(
@@ -1074,6 +875,8 @@ export class IndustrialEnvironment {
         this.reactorLight?.color.set(
             profile.reactorColor
         );
+
+        this.disableRealtimeShadows();
     }
 
     // =========================================
@@ -1108,23 +911,17 @@ export class IndustrialEnvironment {
 
         let multiplier = 1;
 
-        // Slow fluctuations in electrical power.
-
         multiplier +=
-
             Math.sin(
                 this.elapsed * 1.8 +
                 entry.phase
             ) * 0.055;
 
         multiplier +=
-
             Math.sin(
                 this.elapsed * 5.2 +
                 entry.phase
             ) * 0.025;
-
-        // Occasional damaged-light failures.
 
         if (entry.malfunctioning) {
 
@@ -1148,12 +945,9 @@ export class IndustrialEnvironment {
             }
         }
 
-        // Arena contraction warning.
-
         if (this.warningActive) {
 
             const pulse =
-
                 0.5 +
                 Math.sin(
                     this.elapsed * 3.5 +
@@ -1165,14 +959,8 @@ export class IndustrialEnvironment {
         }
 
         entry.light.intensity =
-
             entry.baseIntensity *
-
-            clamp(
-                multiplier,
-                0,
-                1.6
-            );
+            clamp(multiplier, 0, 1.6);
     }
 
     // =========================================
@@ -1186,24 +974,18 @@ export class IndustrialEnvironment {
             !this.initialized ||
             this.disposed
         ) {
-
             return;
         }
 
         const dt = clamp(
-
             Number.isFinite(deltaTime)
                 ? deltaTime
                 : 0,
-
             0,
-
             0.1
         );
 
         this.elapsed += dt;
-
-        // Synchronize with adaptive rendering.
 
         const currentQuality =
             this.sceneManager.getQuality?.();
@@ -1213,27 +995,31 @@ export class IndustrialEnvironment {
             currentQuality.toUpperCase() !==
                 this.quality
         ) {
-
             this.setQuality(currentQuality);
         }
 
-        if (this.keyLight) {
+        // Never permit the adaptive quality
+        // system to reactivate real-time shadows.
 
-            this.keyLight.castShadow =
-
-                this.quality !== "LOW" &&
-
-                this.renderer.shadowMap.enabled;
+        if (this.renderer.shadowMap.enabled) {
+            this.disableRealtimeShadows();
         }
 
-        // Subtle reactor power variation.
+        if (this.keyLight) {
+            this.keyLight.castShadow = false;
+        }
+
+        if (this.fillLight) {
+            this.fillLight.castShadow = false;
+        }
+
+        // Keep primary arena lighting stable.
+        // Only environmental fixtures fluctuate.
 
         if (this.reactorLight) {
 
             const pulse =
-
                 this.settings.flickerEnabled
-
                     ? 1 +
                       Math.sin(
                           this.elapsed * 1.4
@@ -1241,11 +1027,9 @@ export class IndustrialEnvironment {
                       Math.sin(
                           this.elapsed * 3.7
                       ) * 0.035
-
                     : 1;
 
             this.reactorLight.intensity =
-
                 this.reactorBaseIntensity *
                 pulse;
         }
@@ -1282,7 +1066,6 @@ export class IndustrialEnvironment {
     reset() {
 
         this.elapsed = 0;
-
         this.warningActive = false;
 
         this.random = createRandom(
@@ -1297,11 +1080,8 @@ export class IndustrialEnvironment {
                 5 + this.random() * 15;
 
             entry.light.intensity =
-
                 entry.warningOnly
-
                     ? 0
-
                     : entry.baseIntensity;
         }
 
@@ -1310,6 +1090,8 @@ export class IndustrialEnvironment {
             this.reactorLight.intensity =
                 this.reactorBaseIntensity;
         }
+
+        this.disableRealtimeShadows();
     }
 
     // =========================================
@@ -1319,21 +1101,11 @@ export class IndustrialEnvironment {
     getState() {
 
         return {
-
-            initialized:
-                this.initialized,
-
-            profile:
-                this.profileName,
-
-            enabled:
-                this.enabled,
-
-            quality:
-                this.quality,
-
-            warningActive:
-                this.warningActive,
+            initialized: this.initialized,
+            profile: this.profileName,
+            enabled: this.enabled,
+            quality: this.quality,
+            warningActive: this.warningActive,
 
             environmentReady:
                 Boolean(this.environmentTarget),
@@ -1342,7 +1114,6 @@ export class IndustrialEnvironment {
                 this.emergencyLights.length,
 
             activeEmergencyLights:
-
                 this.emergencyLights.filter(
                     entry =>
                         entry.light.visible &&
@@ -1352,14 +1123,25 @@ export class IndustrialEnvironment {
             reactorIntensity:
                 this.reactorLight?.intensity ?? 0,
 
-            shadowsEnabled:
-                this.keyLight?.castShadow ?? false,
+            shadowsEnabled: false,
 
             exposure:
                 this.renderer.toneMappingExposure,
 
             flickerEnabled:
-                this.settings.flickerEnabled
+                this.settings.flickerEnabled,
+
+            lightingMode:
+                "LOCALIZED_INDUSTRIAL",
+
+            keyIntensity:
+                this.keyLight?.intensity ?? 0,
+
+            fillIntensity:
+                this.fillLight?.intensity ?? 0,
+
+            environmentIntensity:
+                this.scene.environmentIntensity
         };
     }
 
@@ -1370,33 +1152,27 @@ export class IndustrialEnvironment {
     dispose() {
 
         if (this.disposed) {
-
             return;
         }
 
         this.disposed = true;
-
         this.enabled = false;
 
         this.clearEmergencyLights();
-
-        this.keyLight?.shadow?.dispose();
 
         this.root.traverse(object => {
 
             if (object.isLight) {
 
+                object.shadow?.dispose?.();
+
                 object.dispose?.();
             }
         });
 
-        this.scene.remove(
-            this.root
-        );
+        this.scene.remove(this.root);
 
         this.root.clear();
-
-        // Restore the original environment.
 
         if (this.previousState) {
 
@@ -1419,11 +1195,9 @@ export class IndustrialEnvironment {
         this.restoreOriginalLights();
 
         this.environmentTarget?.dispose();
-
         this.pmremGenerator?.dispose();
 
         this.environmentTarget = null;
-
         this.pmremGenerator = null;
 
         this.initialized = false;
