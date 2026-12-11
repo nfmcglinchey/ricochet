@@ -1,0 +1,27 @@
+Kenney Impact Sounds and Interface Sounds — CC0 1.0
+https://kenney.nl/assets/impact-sounds
+https://kenney.nl/assets/interface-sounds
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Source mapping:
+impacts/metal-01.mp3: impact / impactMetal_medium_000.ogg
+impacts/metal-02.mp3: impact / impactMetal_medium_001.ogg
+impacts/metal-03.mp3: impact / impactMetal_medium_002.ogg
+impacts/metal-04.mp3: impact / impactMetal_medium_003.ogg
+impacts/projectile-01.mp3: impact / impactPlate_medium_000.ogg
+impacts/projectile-02.mp3: impact / impactPlate_medium_001.ogg
+impacts/projectile-03.mp3: impact / impactPlate_medium_002.ogg
+impacts/ricochet-01.mp3: impact / impactMetal_light_000.ogg
+impacts/ricochet-02.mp3: impact / impactMetal_light_001.ogg
+impacts/ricochet-03.mp3: impact / impactMetal_light_002.ogg
+impacts/ricochet-04.mp3: impact / impactMetal_light_003.ogg
+impacts/heavy-01.mp3: impact / impactMetal_heavy_000.ogg
+impacts/heavy-02.mp3: impact / impactMetal_heavy_001.ogg
+impacts/heavy-03.mp3: impact / impactMetal_heavy_002.ogg
+interface/countdown.mp3: interface / tick_001.ogg
+interface/start.mp3: interface / confirmation_001.ogg
+interface/victory.mp3: interface / confirmation_004.ogg
+interface/defeat.mp3: interface / error_004.ogg
+interface/protected.mp3: interface / error_002.ogg
+interface/bank-shot.mp3: interface / select_004.ogg
+interface/double-ricochet.mp3: interface / confirmation_003.ogg
