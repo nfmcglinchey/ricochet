@@ -1,20 +1,21 @@
 
 /**
  * RICOCHET
- * Version 0.0.4 - Physical World
+ * Version 0.0.4 - Industrial
  *
- * Procedural spatial audio engine.
+ * Recorded spatial audio engine.
  *
- * Includes:
- * - Reactor ambience
- * - Projectile discharge
- * - Metallic collisions
- * - Ricochet sounds
- * - Randomized falling vocalizations
- * - Environmental impacts
- * - Distance attenuation
- * - Simulated Doppler effect
- * - Mobile audio initialization
+ * Features:
+ * - Recorded sound asset library
+ * - Randomized sound variations
+ * - Spatial positioning
+ * - Doppler processing
+ * - Industrial environmental ambience
+ * - Mobile audio recovery
+ * - Round-independent audio lifecycle
+ * - Dynamic impact intensity
+ * - Automatic resource cleanup
+ * - Graceful missing-asset handling
  */
 
 import { CONFIG } from "./config.js";
@@ -25,21 +26,202 @@ const W = CONFIG.world;
 
 const SPEED_OF_SOUND = 343;
 
+const AUDIO_ROOT = new URL(
+    "../assets/audio/",
+    import.meta.url
+);
+
+const SETTINGS = Object.freeze({
+
+    maximumActiveSounds: 32,
+
+    maximumFallingVoices: 4,
+
+    referenceDistance: 18,
+
+    maximumDistance: 150,
+
+    rolloffFactor: 0.65,
+
+    recoveryInterval: 1,
+
+    listenerUpdateInterval: 1 / 30,
+
+    masterFade: 0.035,
+
+    ambienceFade: 0.8,
+
+    maximumAssetBytes: 12 * 1024 * 1024,
+
+    fetchTimeout: 12000,
+
+    loadingConcurrency: 4
+});
+
+// =============================================
+// RECORDED SOUND LIBRARY
+// =============================================
+
+export const AUDIO_LIBRARY = Object.freeze({
+
+    fire: [
+
+        "weapons/fire-01.mp3",
+        "weapons/fire-02.mp3",
+        "weapons/fire-03.mp3",
+        "weapons/fire-04.mp3"
+    ],
+
+    collision: [
+
+        "impacts/metal-01.mp3",
+        "impacts/metal-02.mp3",
+        "impacts/metal-03.mp3",
+        "impacts/metal-04.mp3"
+    ],
+
+    projectileHit: [
+
+        "impacts/projectile-01.mp3",
+        "impacts/projectile-02.mp3",
+        "impacts/projectile-03.mp3"
+    ],
+
+    ricochet: [
+
+        "impacts/ricochet-01.mp3",
+        "impacts/ricochet-02.mp3",
+        "impacts/ricochet-03.mp3",
+        "impacts/ricochet-04.mp3"
+    ],
+
+    fallImpact: [
+
+        "impacts/heavy-01.mp3",
+        "impacts/heavy-02.mp3",
+        "impacts/heavy-03.mp3"
+    ],
+
+    scream: [
+
+        "voices/fall-01.mp3",
+        "voices/fall-02.mp3",
+        "voices/fall-03.mp3",
+        "voices/fall-04.mp3",
+        "voices/fall-05.mp3",
+        "voices/fall-06.mp3"
+    ],
+
+    ambience: [
+
+        "environment/reactor-loop.mp3"
+    ],
+
+    countdown: [
+
+        "interface/countdown.mp3"
+    ],
+
+    start: [
+
+        "interface/start.mp3"
+    ],
+
+    win: [
+
+        "interface/victory.mp3"
+    ],
+
+    loss: [
+
+        "interface/defeat.mp3"
+    ],
+
+    protectedHit: [
+
+        "interface/protected.mp3"
+    ],
+
+    bankShot: [
+
+        "interface/bank-shot.mp3"
+    ],
+
+    doubleRicochet: [
+
+        "interface/double-ricochet.mp3"
+    ]
+});
+
+// =============================================
+// UTILITIES
+// =============================================
+
 function clamp(value, minimum, maximum) {
 
     return Math.max(
         minimum,
         Math.min(maximum, value)
     );
-
 }
 
 function random(minimum, maximum) {
 
     return minimum +
-
         Math.random() * (maximum - minimum);
+}
 
+function number(value, fallback = 0) {
+
+    const result = Number(value);
+
+    return Number.isFinite(result)
+        ? result
+        : fallback;
+}
+
+function volume(value, fallback = 1) {
+
+    return clamp(
+        number(value, fallback),
+        0,
+        1
+    );
+}
+
+function disconnect(node) {
+
+    try {
+        node?.disconnect();
+    } catch {}
+}
+
+function stop(source, time) {
+
+    try {
+
+        if (time === undefined) {
+            source?.stop();
+        } else {
+            source?.stop(time);
+        }
+
+    } catch {}
+}
+
+function positionOf(position) {
+
+    return {
+
+        x: number(position?.x),
+
+        y: number(
+            position?.y,
+            W.platformElevation
+        ),
+
+        z: number(position?.z)
+    };
 }
 
 // =============================================
@@ -60,42 +242,75 @@ export class AudioEngine {
 
         this.initializing = null;
 
+        this.recovering = null;
+
         this.disposed = false;
 
-        this.enabled = A.enabled;
+        this.enabled = A.enabled !== false;
 
         this.muted = false;
 
         this.paused = false;
 
-        this.masterVolume = A.masterVolume;
+        this.masterVolume =
+            volume(A.masterVolume, 0.65);
 
-        this.effectsVolume = A.effectsVolume;
+        this.effectsVolume =
+            volume(A.effectsVolume, 0.8);
 
         this.environmentVolume =
-            A.environmentVolume;
+            volume(A.environmentVolume, 0.3);
 
-        this.voiceVolume = A.voiceVolume;
+        this.voiceVolume =
+            volume(A.voiceVolume, 0.8);
 
-        this.spatialAudio = A.spatialAudio;
+        this.spatialAudio =
+            A.spatialAudio !== false;
 
-        this.dopplerEnabled = A.dopplerEffect;
+        this.dopplerEnabled =
+            A.dopplerEffect !== false;
+
+        this.maximumActiveSounds =
+            SETTINGS.maximumActiveSounds;
 
         this.activeSounds = new Set();
 
         this.fallingVoices = new Map();
 
-        this.ambience = null;
-
-        this.noiseBuffer = null;
-
-        this.maximumActiveSounds = 32;
+        this.completedVoices = new Set();
 
         this.lastSoundTimes = new Map();
+
+        this.lastVariants = new Map();
+
+        this.buffers = new Map();
+
+        this.failedAssets = new Set();
+
+        this.assetErrors = new Map();
+
+        this.assetControllers = new Set();
+
+        this.loadingPromise = null;
+
+        this.assetsLoaded = false;
+
+        this.assetsLoading = false;
+
+        this.ambience = null;
 
         this.listeners = [];
 
         this.previousListenerPosition = null;
+
+        this.listenerPosition = {
+
+            x: 0,
+
+            y: W.platformElevation,
+
+            z: 0
+        };
 
         this.listenerVelocity = {
 
@@ -104,142 +319,230 @@ export class AudioEngine {
             y: 0,
 
             z: 0
-
         };
 
-        this.bindUnlockEvents();
+        this.recoveryTimer = 0;
 
+        this.listenerTimer = 0;
+
+        this.roundGeneration = 0;
+
+        this.playedSoundCount = 0;
+
+        this.droppedSoundCount = 0;
+
+        this.missingSoundCount = 0;
+
+        this.recoveryCount = 0;
+
+        this.lastError = null;
+
+        this.bindUnlockEvents();
     }
 
     // =========================================
-    // MOBILE AUDIO INITIALIZATION
+    // EVENT LISTENERS
     // =========================================
+
+    listen(target, type, handler, options) {
+
+        target.addEventListener(
+            type,
+            handler,
+            options
+        );
+
+        this.listeners.push({
+
+            target,
+
+            type,
+
+            handler,
+
+            options
+        });
+    }
 
     bindUnlockEvents() {
 
         this.unlockHandler = () => {
 
-            if (this.enabled && !this.disposed) {
+            if (!this.enabled || this.disposed) {
+                return;
+            }
+
+            if (
+                !this.context ||
+                this.context.state !== "running"
+            ) {
 
                 this.unlock().catch(error => {
 
-                    console.warn(
-
-                        "Ricochet audio:",
-
-                        error
-
-                    );
-
+                    this.recordError(error);
                 });
-
             }
-
         };
 
         for (const type of [
 
             "pointerdown",
 
+            "pointerup",
+
             "touchend",
 
-            "keydown"
+            "keydown",
+
+            "click"
 
         ]) {
 
-            document.addEventListener(
+            this.listen(
+
+                document,
 
                 type,
 
                 this.unlockHandler,
 
-                { passive: true }
-
+                {
+                    passive: true,
+                    capture: true
+                }
             );
-
-            this.listeners.push({
-
-                target: document,
-
-                type,
-
-                handler: this.unlockHandler
-
-            });
-
         }
 
         this.visibilityHandler = () => {
 
+            if (this.disposed) return;
+
             if (document.hidden) {
+
+                this.stopAllEffects();
 
                 this.stopFallingVoices();
 
-                this.context?.suspend().catch(() => {});
+                this.stopAmbience();
 
+                this.previousListenerPosition = null;
+
+                if (
+                    this.context?.state === "running"
+                ) {
+
+                    this.context.suspend()
+                        .catch(() => {});
+                }
+
+            } else {
+
+                this.recoveryTimer = 0;
+
+                this.recoverAudio()
+                    .catch(() => {});
             }
-
         };
 
-        document.addEventListener(
+        this.listen(
+
+            document,
 
             "visibilitychange",
 
             this.visibilityHandler
-
         );
 
-        this.listeners.push({
+        this.listen(
 
-            target: document,
+            window,
 
-            type: "visibilitychange",
+            "pageshow",
 
-            handler: this.visibilityHandler
+            () => {
 
-        });
+                this.recoveryTimer = 0;
 
+                this.recoverAudio()
+                    .catch(() => {});
+            }
+        );
+
+        this.listen(
+
+            window,
+
+            "focus",
+
+            () => {
+
+                this.recoverAudio()
+                    .catch(() => {});
+            }
+        );
     }
+
+    recordError(error) {
+
+        this.lastError =
+
+            error?.message ||
+
+            String(error);
+
+        console.warn(
+
+            "Ricochet audio:",
+
+            this.lastError
+        );
+    }
+
+    // =========================================
+    // INITIALIZATION
+    // =========================================
 
     async unlock() {
 
         if (
-
             this.disposed ||
-
             !this.enabled
-
         ) {
 
             return false;
-
         }
 
         if (this.initializing) {
 
             return this.initializing;
-
         }
 
-        this.initializing =
-
+        const pending =
             this.initializeAudio();
+
+        this.initializing = pending;
 
         try {
 
-            return await this.initializing;
+            return await pending;
 
         } finally {
 
-            this.initializing = null;
+            if (this.initializing === pending) {
 
+                this.initializing = null;
+            }
         }
-
     }
 
     async initializeAudio() {
 
-        if (!this.context) {
+        if (this.disposed) return false;
+
+        if (
+            !this.context ||
+            this.context.state === "closed"
+        ) {
 
             const AudioContextClass =
 
@@ -249,28 +552,53 @@ export class AudioEngine {
 
             if (!AudioContextClass) {
 
-                console.warn(
-
-                    "Web Audio is unavailable."
-
-                );
+                this.lastError =
+                    "Web Audio unavailable.";
 
                 return false;
-
             }
 
-            this.context = new AudioContextClass();
+            try {
+
+                this.context =
+                    new AudioContextClass({
+
+                        latencyHint: "interactive"
+                    });
+
+            } catch {
+
+                this.context =
+                    new AudioContextClass();
+            }
 
             this.createAudioGraph();
 
-            this.createNoiseBuffer();
+            this.bindContextEvents();
 
+            this.buffers.clear();
+
+            this.failedAssets.clear();
+
+            this.assetErrors.clear();
+
+            this.assetsLoaded = false;
         }
 
-        if (this.context.state !== "running") {
+        if (
+            this.context.state !== "running"
+        ) {
 
-            await this.context.resume();
+            try {
 
+                await this.context.resume();
+
+            } catch (error) {
+
+                this.recordError(error);
+
+                return false;
+            }
         }
 
         if (this.disposed) return false;
@@ -279,20 +607,131 @@ export class AudioEngine {
 
             this.context.state === "running";
 
+        this.updateVolumes();
+
         if (this.initialized) {
 
-            this.updateVolumes();
+            this.updateListener(0);
+
+            this.loadAssets()
+                .catch(error => {
+
+                    this.recordError(error);
+                });
 
             if (!this.paused) {
 
                 this.startAmbience();
-
             }
-
         }
 
         return this.initialized;
+    }
 
+    bindContextEvents() {
+
+        const context = this.context;
+
+        context.onstatechange = () => {
+
+            if (
+                this.disposed ||
+                this.context !== context
+            ) {
+
+                return;
+            }
+
+            this.initialized =
+
+                context.state === "running";
+
+            if (this.initialized) {
+
+                this.updateVolumes();
+
+                this.previousListenerPosition = null;
+
+                if (!this.paused) {
+
+                    this.startAmbience();
+                }
+
+            } else {
+
+                this.recoveryTimer = 0;
+            }
+        };
+    }
+
+    async recoverAudio() {
+
+        if (
+            this.disposed ||
+            !this.enabled ||
+            this.paused ||
+            document.hidden ||
+            !this.context
+        ) {
+
+            return false;
+        }
+
+        if (
+            this.context.state === "running"
+        ) {
+
+            this.initialized = true;
+
+            this.updateVolumes();
+
+            this.startAmbience();
+
+            return true;
+        }
+
+        if (this.recovering) {
+
+            return this.recovering;
+        }
+
+        const pending = (async () => {
+
+            try {
+
+                const ready =
+                    await this.unlock();
+
+                if (ready) {
+
+                    this.recoveryCount++;
+
+                    this.updateVolumes();
+
+                    this.startAmbience();
+                }
+
+                return ready;
+
+            } catch {
+
+                return false;
+            }
+        })();
+
+        this.recovering = pending;
+
+        try {
+
+            return await pending;
+
+        } finally {
+
+            if (this.recovering === pending) {
+
+                this.recovering = null;
+            }
+        }
     }
 
     isReady() {
@@ -303,16 +742,14 @@ export class AudioEngine {
 
             this.enabled &&
 
-            this.initialized &&
+            this.context?.state === "running" &&
 
-            this.context?.state === "running"
-
+            Boolean(this.masterGain)
         );
-
     }
 
     // =========================================
-    // AUDIO ROUTING
+    // AUDIO GRAPH
     // =========================================
 
     createAudioGraph() {
@@ -328,179 +765,161 @@ export class AudioEngine {
         this.voiceGain = ctx.createGain();
 
         this.compressor =
-
             ctx.createDynamicsCompressor();
+
+        this.limiter =
+            ctx.createDynamicsCompressor();
+
+        this.masterGain.gain.value = 0;
 
         this.compressor.threshold.value = -18;
 
-        this.compressor.knee.value = 20;
+        this.compressor.knee.value = 15;
 
-        this.compressor.ratio.value = 4;
+        this.compressor.ratio.value = 3;
 
-        this.compressor.attack.value = 0.003;
+        this.compressor.attack.value = 0.004;
 
         this.compressor.release.value = 0.18;
 
+        this.limiter.threshold.value = -2;
+
+        this.limiter.knee.value = 0;
+
+        this.limiter.ratio.value = 20;
+
+        this.limiter.attack.value = 0.001;
+
+        this.limiter.release.value = 0.08;
+
         this.effectsGain.connect(
-
             this.masterGain
-
         );
 
         this.environmentGain.connect(
-
             this.masterGain
-
         );
 
         this.voiceGain.connect(
-
             this.masterGain
-
         );
 
         this.masterGain.connect(
-
             this.compressor
-
         );
 
         this.compressor.connect(
+            this.limiter
+        );
 
+        this.limiter.connect(
             ctx.destination
-
         );
 
         this.updateVolumes();
+    }
 
+    setGain(node, value, fade = 0.035) {
+
+        if (
+            !node ||
+            !this.context ||
+            this.context.state === "closed"
+        ) {
+
+            return;
+        }
+
+        const now =
+            this.context.currentTime;
+
+        const parameter = node.gain;
+
+        parameter.cancelScheduledValues(now);
+
+        parameter.setTargetAtTime(
+
+            Math.max(0, value),
+
+            now,
+
+            Math.max(0.001, fade)
+        );
     }
 
     updateVolumes() {
 
-        if (!this.context || !this.masterGain) {
+        if (!this.masterGain) return;
 
-            return;
-
-        }
-
-        const now = this.context.currentTime;
-
-        const master =
+        const audible =
 
             this.enabled &&
 
             !this.muted &&
 
-            !this.paused
+            !this.paused &&
 
+            !document.hidden;
+
+        this.setGain(
+
+            this.masterGain,
+
+            audible
                 ? this.masterVolume
+                : 0,
 
-                : 0;
-
-        this.masterGain.gain.setTargetAtTime(
-
-            master,
-
-            now,
-
-            0.035
-
+            SETTINGS.masterFade
         );
 
-        this.effectsGain.gain.setTargetAtTime(
+        this.setGain(
 
-            this.effectsVolume,
+            this.effectsGain,
 
-            now,
-
-            0.035
-
+            this.effectsVolume
         );
 
-        this.environmentGain.gain.setTargetAtTime(
+        this.setGain(
 
-            this.environmentVolume,
+            this.environmentGain,
 
-            now,
-
-            0.035
-
+            this.environmentVolume
         );
 
-        this.voiceGain.gain.setTargetAtTime(
+        this.setGain(
 
-            this.voiceVolume,
+            this.voiceGain,
 
-            now,
-
-            0.035
-
+            this.voiceVolume
         );
-
     }
 
     setMasterVolume(value) {
 
-        this.masterVolume = clamp(
-
-            Number(value) || 0,
-
-            0,
-
-            1
-
-        );
+        this.masterVolume = volume(value, 0);
 
         this.updateVolumes();
-
     }
 
     setEffectsVolume(value) {
 
-        this.effectsVolume = clamp(
-
-            Number(value) || 0,
-
-            0,
-
-            1
-
-        );
+        this.effectsVolume = volume(value, 0);
 
         this.updateVolumes();
-
     }
 
     setEnvironmentVolume(value) {
 
-        this.environmentVolume = clamp(
-
-            Number(value) || 0,
-
-            0,
-
-            1
-
-        );
+        this.environmentVolume = volume(value, 0);
 
         this.updateVolumes();
-
     }
 
     setVoiceVolume(value) {
 
-        this.voiceVolume = clamp(
-
-            Number(value) || 0,
-
-            0,
-
-            1
-
-        );
+        this.voiceVolume = volume(value, 0);
 
         this.updateVolumes();
-
     }
 
     setMuted(muted) {
@@ -509,6 +928,17 @@ export class AudioEngine {
 
         this.updateVolumes();
 
+        if (this.muted) {
+
+            this.stopAllEffects();
+
+            this.stopFallingVoices();
+
+        } else {
+
+            this.recoverAudio()
+                .catch(() => {});
+        }
     }
 
     toggleMute() {
@@ -516,7 +946,6 @@ export class AudioEngine {
         this.setMuted(!this.muted);
 
         return this.muted;
-
     }
 
     setEnabled(enabled) {
@@ -527,16 +956,17 @@ export class AudioEngine {
 
         if (!this.enabled) {
 
+            this.stopAllEffects();
+
             this.stopFallingVoices();
 
             this.stopAmbience();
 
-        } else if (this.isReady()) {
+        } else {
 
-            this.startAmbience();
-
+            this.recoverAudio()
+                .catch(() => {});
         }
-
     }
 
     setPaused(paused) {
@@ -547,95 +977,440 @@ export class AudioEngine {
 
         if (this.paused) {
 
+            this.stopAllEffects();
+
             this.stopFallingVoices();
 
-        } else if (this.isReady()) {
+            this.stopAmbience();
+
+        } else {
+
+            this.previousListenerPosition = null;
+
+            this.recoveryTimer = 0;
+
+            this.recoverAudio()
+                .catch(() => {});
+        }
+    }
+
+    // =========================================
+    // RECORDED ASSET LOADING
+    // =========================================
+
+    async loadAsset(path) {
+
+        if (this.disposed) return null;
+
+        if (this.buffers.has(path)) {
+
+            return this.buffers.get(path);
+        }
+
+        if (this.failedAssets.has(path)) {
+
+            return null;
+        }
+
+        const context = this.context;
+
+        const controller =
+            new AbortController();
+
+        this.assetControllers.add(
+            controller
+        );
+
+        const timeout = setTimeout(
+
+            () => controller.abort(),
+
+            SETTINGS.fetchTimeout
+        );
+
+        try {
+
+            const url =
+                new URL(path, AUDIO_ROOT);
+
+            const response = await fetch(
+
+                url,
+
+                {
+                    signal: controller.signal,
+                    cache: "force-cache"
+                }
+            );
+
+            if (!response.ok) {
+
+                throw new Error(
+                    `HTTP ${response.status}`
+                );
+            }
+
+            const contentLength = number(
+
+                response.headers.get(
+                    "content-length"
+                )
+            );
+
+            if (
+                contentLength >
+                SETTINGS.maximumAssetBytes
+            ) {
+
+                throw new Error(
+                    "Audio asset exceeds size limit."
+                );
+            }
+
+            const data =
+                await response.arrayBuffer();
+
+            if (
+                data.byteLength >
+                SETTINGS.maximumAssetBytes
+            ) {
+
+                throw new Error(
+                    "Audio asset exceeds size limit."
+                );
+            }
+
+            if (
+                this.disposed ||
+                this.context !== context
+            ) {
+
+                return null;
+            }
+
+            const buffer =
+                await context.decodeAudioData(
+                    data
+                );
+
+            if (
+                this.disposed ||
+                this.context !== context
+            ) {
+
+                return null;
+            }
+
+            this.buffers.set(path, buffer);
+
+            return buffer;
+
+        } catch (error) {
+
+            if (
+                !this.disposed &&
+                this.context === context
+            ) {
+
+                this.failedAssets.add(path);
+
+                this.assetErrors.set(
+
+                    path,
+
+                    error?.message ||
+                    String(error)
+                );
+            }
+
+            return null;
+
+        } finally {
+
+            clearTimeout(timeout);
+
+            this.assetControllers.delete(
+                controller
+            );
+        }
+    }
+
+    async loadAssets() {
+
+        if (
+            this.disposed ||
+            !this.context
+        ) {
+
+            return false;
+        }
+
+        if (this.assetsLoaded) {
+
+            return true;
+        }
+
+        if (this.loadingPromise) {
+
+            return this.loadingPromise;
+        }
+
+        const paths = [
+
+            ...new Set(
+
+                Object.values(
+                    AUDIO_LIBRARY
+                ).flat()
+            )
+        ];
+
+        this.assetsLoading = true;
+
+        const context = this.context;
+
+        const pending = (async () => {
+
+            let index = 0;
+
+            const worker = async () => {
+
+                while (
+
+                    index < paths.length &&
+
+                    !this.disposed &&
+
+                    this.context === context
+
+                ) {
+
+                    const path = paths[index++];
+
+                    await this.loadAsset(path);
+
+                    if (
+
+                        AUDIO_LIBRARY.ambience
+                            .includes(path)
+
+                    ) {
+
+                        this.startAmbience();
+                    }
+                }
+            };
+
+            await Promise.all(
+
+                Array.from(
+
+                    {
+                        length:
+                            SETTINGS.loadingConcurrency
+                    },
+
+                    () => worker()
+                )
+            );
+
+            if (
+
+                this.disposed ||
+
+                this.context !== context
+
+            ) {
+
+                return false;
+            }
+
+            this.assetsLoaded = true;
+
+            this.assetsLoading = false;
+
+            if (this.failedAssets.size > 0) {
+
+                console.info(
+
+                    "Ricochet audio library:",
+
+                    `${this.buffers.size} loaded, ` +
+
+                    `${this.failedAssets.size} unavailable.`
+                );
+            }
 
             this.startAmbience();
 
-        }
+            return true;
+        })();
 
+        this.loadingPromise = pending;
+
+        try {
+
+            return await pending;
+
+        } finally {
+
+            if (this.loadingPromise === pending) {
+
+                this.loadingPromise = null;
+
+                this.assetsLoading = false;
+            }
+        }
     }
 
-    // =========================================
-    // PROCEDURAL NOISE
-    // =========================================
+    async reloadAssets() {
 
-    createNoiseBuffer() {
+        if (this.loadingPromise) {
 
-        const ctx = this.context;
+            await this.loadingPromise;
+        }
 
-        const length = ctx.sampleRate * 2;
+        this.failedAssets.clear();
 
-        this.noiseBuffer = ctx.createBuffer(
+        this.assetErrors.clear();
 
-            1,
+        this.assetsLoaded = false;
 
-            length,
+        return this.loadAssets();
+    }
 
-            ctx.sampleRate
+    getAvailableVariants(category) {
 
+        const paths =
+            AUDIO_LIBRARY[category] || [];
+
+        return paths.filter(
+
+            path => this.buffers.has(path)
+        );
+    }
+
+    selectBuffer(category, fixedIndex = null) {
+
+        const available =
+            this.getAvailableVariants(category);
+
+        if (available.length === 0) {
+
+            return null;
+        }
+
+        let selected;
+
+        if (fixedIndex !== null) {
+
+            selected = available[
+
+                Math.abs(
+                    Math.floor(fixedIndex)
+                ) % available.length
+            ];
+
+        } else {
+
+            const previous =
+                this.lastVariants.get(category);
+
+            const choices =
+
+                available.length > 1
+
+                    ? available.filter(
+
+                        path => path !== previous
+                    )
+
+                    : available;
+
+            selected = choices[
+
+                Math.floor(
+                    Math.random() * choices.length
+                )
+            ];
+        }
+
+        this.lastVariants.set(
+
+            category,
+
+            selected
         );
 
-        const data =
+        return {
 
-            this.noiseBuffer.getChannelData(0);
+            path: selected,
 
-        for (let i = 0; i < length; i++) {
-
-            data[i] = Math.random() * 2 - 1;
-
-        }
-
-    }
-
-    createNoiseSource() {
-
-        const source =
-
-            this.context.createBufferSource();
-
-        source.buffer = this.noiseBuffer;
-
-        return source;
-
+            buffer: this.buffers.get(selected)
+        };
     }
 
     // =========================================
-    // SPATIAL SOUND
+    // SPATIAL AUDIO
     // =========================================
 
-    createSpatialNode(position, destination) {
+    createSpatialNode(
 
-        if (!this.spatialAudio || !position) {
+        position,
+
+        destination,
+
+        options = {}
+
+    ) {
+
+        if (
+
+            !this.spatialAudio ||
+
+            !position ||
+
+            options.spatial === false
+
+        ) {
 
             return {
 
                 input: destination,
 
                 panner: null
-
             };
-
         }
 
         const panner =
-
             this.context.createPanner();
 
-        panner.panningModel = "HRTF";
+        // Equal-power positioning is less
+        // computationally expensive on mobile
+        // than full HRTF processing.
+
+        panner.panningModel =
+            options.hrtf
+                ? "HRTF"
+                : "equalpower";
 
         panner.distanceModel = "inverse";
 
         panner.refDistance =
 
-            A.referenceDistance;
+            options.referenceDistance ??
+
+            SETTINGS.referenceDistance;
 
         panner.maxDistance =
 
-            A.maximumDistance;
+            SETTINGS.maximumDistance;
 
-        panner.rolloffFactor = 0.8;
+        panner.rolloffFactor =
+
+            options.rolloffFactor ??
+
+            SETTINGS.rolloffFactor;
 
         panner.coneInnerAngle = 360;
 
@@ -647,8 +1422,9 @@ export class AudioEngine {
 
             panner,
 
-            position
+            position,
 
+            true
         );
 
         panner.connect(destination);
@@ -658,139 +1434,222 @@ export class AudioEngine {
             input: panner,
 
             panner
-
         };
-
     }
 
-    setPannerPosition(panner, position) {
+    setPannerPosition(
 
-        if (!panner || !position) return;
+        panner,
 
-        const now = this.context.currentTime;
+        position,
 
-        const x = position.x || 0;
+        immediate = false
 
-        const y = position.y || 0;
+    ) {
 
-        const z = position.z || 0;
+        if (
+            !panner ||
+            !position ||
+            !this.context
+        ) {
+
+            return;
+        }
+
+        const p = positionOf(position);
+
+        const now =
+            this.context.currentTime;
 
         if (panner.positionX) {
 
-            panner.positionX.setTargetAtTime(
+            const coordinates = [
 
-                x, now, 0.015
+                [panner.positionX, p.x],
 
-            );
+                [panner.positionY, p.y],
 
-            panner.positionY.setTargetAtTime(
+                [panner.positionZ, p.z]
+            ];
 
-                y, now, 0.015
+            for (const [parameter, value] of coordinates) {
 
-            );
+                if (immediate) {
 
-            panner.positionZ.setTargetAtTime(
+                    parameter.setValueAtTime(
 
-                z, now, 0.015
+                        value,
 
-            );
+                        now
+                    );
+
+                } else {
+
+                    parameter.setTargetAtTime(
+
+                        value,
+
+                        now,
+
+                        0.025
+                    );
+                }
+            }
 
         } else {
 
-            panner.setPosition(x, y, z);
+            panner.setPosition(
 
+                p.x,
+
+                p.y,
+
+                p.z
+            );
         }
-
     }
 
     updateListener(dt) {
 
         if (!this.isReady()) return;
 
-        const camera = this.sceneManager.camera;
+        const camera =
+            this.sceneManager.camera;
 
-        const listener = this.context.listener;
+        if (!camera) return;
 
-        const position = camera.position;
+        const listener =
+            this.context.listener;
 
-        const direction = camera.position.clone();
+        const position =
+            camera.position;
+
+        const direction =
+            camera.position.clone();
 
         camera.getWorldDirection(direction);
 
         const up = camera.up.clone()
 
-            .applyQuaternion(camera.quaternion)
+            .applyQuaternion(
+                camera.quaternion
+            )
 
             .normalize();
 
-        const now = this.context.currentTime;
+        // The audio listener follows the camera's
+        // horizontal orientation but remains closer
+        // to the combat platform.
+        //
+        // This prevents portrait camera framing
+        // from making the entire game nearly silent.
+
+        const combatHeight =
+            W.platformElevation + 8;
+
+        const distance = Math.hypot(
+
+            position.x,
+
+            position.z
+        );
+
+        const horizontalScale =
+
+            distance > 22
+
+                ? 22 / distance
+
+                : 1;
+
+        const effectivePosition = {
+
+            x: position.x * horizontalScale,
+
+            y: clamp(
+
+                position.y,
+
+                combatHeight - 8,
+
+                combatHeight + 10
+            ),
+
+            z: position.z * horizontalScale
+        };
+
+        const now =
+            this.context.currentTime;
 
         if (listener.positionX) {
 
-            listener.positionX.setValueAtTime(
+            const values = [
 
-                position.x, now
+                [
+                    listener.positionX,
+                    effectivePosition.x
+                ],
 
-            );
+                [
+                    listener.positionY,
+                    effectivePosition.y
+                ],
 
-            listener.positionY.setValueAtTime(
+                [
+                    listener.positionZ,
+                    effectivePosition.z
+                ],
 
-                position.y, now
+                [
+                    listener.forwardX,
+                    direction.x
+                ],
 
-            );
+                [
+                    listener.forwardY,
+                    direction.y
+                ],
 
-            listener.positionZ.setValueAtTime(
+                [
+                    listener.forwardZ,
+                    direction.z
+                ],
 
-                position.z, now
+                [
+                    listener.upX,
+                    up.x
+                ],
 
-            );
+                [
+                    listener.upY,
+                    up.y
+                ],
 
-            listener.forwardX.setValueAtTime(
+                [
+                    listener.upZ,
+                    up.z
+                ]
+            ];
 
-                direction.x, now
+            for (const [parameter, value] of values) {
 
-            );
+                parameter.setValueAtTime(
 
-            listener.forwardY.setValueAtTime(
+                    value,
 
-                direction.y, now
-
-            );
-
-            listener.forwardZ.setValueAtTime(
-
-                direction.z, now
-
-            );
-
-            listener.upX.setValueAtTime(
-
-                up.x, now
-
-            );
-
-            listener.upY.setValueAtTime(
-
-                up.y, now
-
-            );
-
-            listener.upZ.setValueAtTime(
-
-                up.z, now
-
-            );
+                    now
+                );
+            }
 
         } else {
 
             listener.setPosition(
 
-                position.x,
+                effectivePosition.x,
 
-                position.y,
+                effectivePosition.y,
 
-                position.z
-
+                effectivePosition.z
             );
 
             listener.setOrientation(
@@ -806,9 +1665,7 @@ export class AudioEngine {
                 up.y,
 
                 up.z
-
             );
-
         }
 
         if (
@@ -820,58 +1677,52 @@ export class AudioEngine {
         ) {
 
             const previous =
-
                 this.previousListenerPosition;
 
-            this.listenerVelocity.x = clamp(
+            for (const axis of ["x", "y", "z"]) {
 
-                (position.x - previous.x) / dt,
+                this.listenerVelocity[axis] =
 
-                -50,
+                    clamp(
 
-                50
+                        (
+                            effectivePosition[axis] -
 
-            );
+                            previous[axis]
+                        ) / dt,
 
-            this.listenerVelocity.y = clamp(
+                        -35,
 
-                (position.y - previous.y) / dt,
+                        35
+                    );
+            }
 
-                -50,
+        } else {
 
-                50
+            this.listenerVelocity.x = 0;
 
-            );
+            this.listenerVelocity.y = 0;
 
-            this.listenerVelocity.z = clamp(
-
-                (position.z - previous.z) / dt,
-
-                -50,
-
-                50
-
-            );
-
+            this.listenerVelocity.z = 0;
         }
+
+        this.listenerPosition =
+
+            effectivePosition;
 
         this.previousListenerPosition = {
 
-            x: position.x,
-
-            y: position.y,
-
-            z: position.z
-
+            ...effectivePosition
         };
-
     }
 
-    // =========================================
-    // DOPPLER EFFECT
-    // =========================================
+    getDopplerMultiplier(
 
-    getDopplerMultiplier(position, velocity) {
+        position,
+
+        velocity
+
+    ) {
 
         if (
 
@@ -886,20 +1737,22 @@ export class AudioEngine {
         ) {
 
             return 1;
-
         }
 
-        const listenerPosition =
+        const listener =
+            this.listenerPosition;
 
-            this.sceneManager.camera.position;
+        const dx =
+            listener.x - position.x;
 
-        const dx = listenerPosition.x - position.x;
+        const dy =
+            listener.y - position.y;
 
-        const dy = listenerPosition.y - position.y;
+        const dz =
+            listener.z - position.z;
 
-        const dz = listenerPosition.z - position.z;
-
-        const distance = Math.hypot(dx, dy, dz);
+        const distance =
+            Math.hypot(dx, dy, dz);
 
         if (distance < 0.01) return 1;
 
@@ -911,11 +1764,11 @@ export class AudioEngine {
 
         const sourceApproach =
 
-            velocity.x * nx +
+            number(velocity.x) * nx +
 
-            velocity.y * ny +
+            number(velocity.y) * ny +
 
-            velocity.z * nz;
+            number(velocity.z) * nz;
 
         const listenerApproach = -(
 
@@ -924,32 +1777,41 @@ export class AudioEngine {
             this.listenerVelocity.y * ny +
 
             this.listenerVelocity.z * nz
-
         );
 
-        const multiplier =
+        const denominator = Math.max(
 
-            (SPEED_OF_SOUND + listenerApproach) /
+            SPEED_OF_SOUND * 0.5,
 
-            (SPEED_OF_SOUND - sourceApproach);
+            SPEED_OF_SOUND - sourceApproach
+        );
 
         return clamp(
 
-            multiplier,
+            (
+                SPEED_OF_SOUND +
+                listenerApproach
+            ) / denominator,
 
-            0.75,
+            0.80,
 
-            1.3
-
+            1.25
         );
-
     }
 
     // =========================================
     // SOUND LIFECYCLE
     // =========================================
 
-    canPlay(key = null, interval = 0) {
+    canPlay(
+
+        key = null,
+
+        interval = 0,
+
+        priority = 1
+
+    ) {
 
         if (
 
@@ -959,19 +1821,17 @@ export class AudioEngine {
 
             this.paused ||
 
-            this.activeSounds.size >=
-
-                this.maximumActiveSounds
+            document.hidden
 
         ) {
 
             return false;
-
         }
 
         if (key !== null) {
 
-            const now = this.context.currentTime;
+            const now =
+                this.context.currentTime;
 
             const last =
 
@@ -982,18 +1842,80 @@ export class AudioEngine {
             if (now - last < interval) {
 
                 return false;
+            }
+        }
 
+        if (
+
+            this.activeSounds.size >=
+
+            this.maximumActiveSounds
+
+        ) {
+
+            let candidate = null;
+
+            for (const sound of this.activeSounds) {
+
+                if (
+
+                    sound.priority < priority &&
+
+                    (
+                        !candidate ||
+
+                        sound.priority <
+                            candidate.priority ||
+
+                        (
+                            sound.priority ===
+                                candidate.priority &&
+
+                            sound.started <
+                                candidate.started
+                        )
+                    )
+
+                ) {
+
+                    candidate = sound;
+                }
             }
 
-            this.lastSoundTimes.set(key, now);
+            if (!candidate) {
 
+                this.droppedSoundCount++;
+
+                return false;
+            }
+
+            this.stopSound(candidate);
+        }
+
+        if (key !== null) {
+
+            this.lastSoundTimes.set(
+
+                key,
+
+                this.context.currentTime
+            );
         }
 
         return true;
-
     }
 
-    trackSound(sources, nodes, endTime) {
+    trackSound(
+
+        sources,
+
+        nodes,
+
+        endTime = null,
+
+        options = {}
+
+    ) {
 
         const sound = {
 
@@ -1001,13 +1923,25 @@ export class AudioEngine {
 
             nodes,
 
-            cleaned: false
+            priority:
+                options.priority ?? 1,
 
+            started:
+                this.context.currentTime,
+
+            generation:
+                this.roundGeneration,
+
+            cleaned: false,
+
+            cleanup: null
         };
 
         this.activeSounds.add(sound);
 
-        const cleanup = () => {
+        let remaining = sources.length;
+
+        sound.cleanup = () => {
 
             if (sound.cleaned) return;
 
@@ -1015,31 +1949,18 @@ export class AudioEngine {
 
             for (const source of sources) {
 
-                try {
+                source.onended = null;
 
-                    source.disconnect();
-
-                } catch {}
-
+                disconnect(source);
             }
 
             for (const node of nodes) {
 
-                try {
-
-                    node.disconnect();
-
-                } catch {}
-
+                disconnect(node);
             }
 
             this.activeSounds.delete(sound);
-
         };
-
-        sound.cleanup = cleanup;
-
-        let remaining = sources.length;
 
         for (const source of sources) {
 
@@ -1049,532 +1970,418 @@ export class AudioEngine {
 
                 if (remaining <= 0) {
 
-                    cleanup();
-
+                    sound.cleanup();
                 }
-
             };
 
-            try {
+            if (endTime !== null) {
 
-                source.stop(endTime);
-
-            } catch {}
-
+                stop(source, endTime);
+            }
         }
 
         return sound;
-
     }
 
     stopSound(sound) {
 
-        if (!sound) return;
+        if (!sound || sound.cleaned) {
+
+            return;
+        }
 
         for (const source of sound.sources) {
 
-            try {
-
-                source.stop();
-
-            } catch {}
-
+            stop(source);
         }
 
         sound.cleanup?.();
+    }
 
+    stopAllEffects() {
+
+        for (const sound of [
+
+            ...this.activeSounds
+
+        ]) {
+
+            this.stopSound(sound);
+        }
     }
 
     // =========================================
-    // PROJECTILE DISCHARGE
+    // RECORDED SAMPLE PLAYBACK
+    // =========================================
+
+    playSample(
+
+        category,
+
+        position = null,
+
+        options = {}
+
+    ) {
+
+        if (
+
+            !this.isReady() ||
+
+            this.muted ||
+
+            this.paused
+
+        ) {
+
+            return null;
+        }
+
+        const selection = this.selectBuffer(
+
+            category,
+
+            options.fixedIndex ?? null
+        );
+
+        if (!selection) {
+
+            this.missingSoundCount++;
+
+            return null;
+        }
+
+        if (!this.canPlay(
+
+            options.key ?? category,
+
+            options.interval ?? 0,
+
+            options.priority ?? 1
+
+        )) {
+
+            return null;
+        }
+
+        const ctx = this.context;
+
+        const now =
+            ctx.currentTime +
+
+            Math.max(0, options.delay ?? 0);
+
+        const source =
+            ctx.createBufferSource();
+
+        source.buffer =
+            selection.buffer;
+
+        const pitch = clamp(
+
+            options.pitch ??
+
+            random(
+
+                options.minimumPitch ?? 0.96,
+
+                options.maximumPitch ?? 1.04
+            ),
+
+            0.5,
+
+            2
+        );
+
+        source.playbackRate.value = pitch;
+
+        const gain = ctx.createGain();
+
+        gain.gain.value =
+
+            clamp(
+
+                options.volume ?? 0.8,
+
+                0,
+
+                1.5
+            );
+
+        const destination =
+
+            options.bus === "voice"
+
+                ? this.voiceGain
+
+                : options.bus === "environment"
+
+                    ? this.environmentGain
+
+                    : this.effectsGain;
+
+        const spatial =
+            this.createSpatialNode(
+
+                position,
+
+                destination,
+
+                options
+            );
+
+        const nodes = [
+
+            gain,
+
+            spatial.panner
+
+        ].filter(Boolean);
+
+        if (options.lowpass) {
+
+            const filter =
+                ctx.createBiquadFilter();
+
+            filter.type = "lowpass";
+
+            filter.frequency.value =
+                options.lowpass;
+
+            filter.Q.value = 0.4;
+
+            source.connect(filter);
+
+            filter.connect(gain);
+
+            nodes.push(filter);
+
+        } else {
+
+            source.connect(gain);
+        }
+
+        gain.connect(spatial.input);
+
+        const sound = this.trackSound(
+
+            [source],
+
+            nodes,
+
+            null,
+
+            options
+        );
+
+        try {
+
+            source.start(now);
+
+            this.playedSoundCount++;
+
+        } catch (error) {
+
+            sound.cleanup();
+
+            this.recordError(error);
+
+            return null;
+        }
+
+        return {
+
+            ...sound,
+
+            source,
+
+            gain,
+
+            panner: spatial.panner,
+
+            pitch,
+
+            path: selection.path
+        };
+    }
+
+    // =========================================
+    // WEAPON DISCHARGE
     // =========================================
 
     playFire(position, playerId = 0) {
 
-        if (!this.canPlay(
+        const human =
+            this.playerManager.getHuman?.();
 
-            `fire:${playerId}`,
+        const isHuman =
+            human?.id === playerId;
 
-            0.07
+        this.playSample(
 
-        )) {
-
-            return;
-
-        }
-
-        const ctx = this.context;
-
-        const now = ctx.currentTime;
-
-        const duration = 0.11;
-
-        const spatial = this.createSpatialNode(
+            "fire",
 
             position,
 
-            this.effectsGain
+            {
 
+                key: `fire:${playerId}`,
+
+                interval: 0.045,
+
+                priority: isHuman ? 3 : 2,
+
+                volume: isHuman ? 1 : 0.75,
+
+                minimumPitch: 0.91,
+
+                maximumPitch: 1.05,
+
+                referenceDistance: 20
+            }
         );
-
-        const oscillator = ctx.createOscillator();
-
-        const gain = ctx.createGain();
-
-        oscillator.type = "triangle";
-
-        oscillator.frequency.setValueAtTime(
-
-            random(650, 850),
-
-            now
-
-        );
-
-        oscillator.frequency
-
-            .exponentialRampToValueAtTime(
-
-                110,
-
-                now + duration
-
-            );
-
-        gain.gain.setValueAtTime(
-
-            0.0001,
-
-            now
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.32,
-
-            now + 0.006
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + duration
-
-        );
-
-        oscillator.connect(gain);
-
-        gain.connect(spatial.input);
-
-        const noise = this.createNoiseSource();
-
-        const filter = ctx.createBiquadFilter();
-
-        const noiseGain = ctx.createGain();
-
-        filter.type = "bandpass";
-
-        filter.frequency.value = 2400;
-
-        filter.Q.value = 0.8;
-
-        noiseGain.gain.setValueAtTime(
-
-            0.14,
-
-            now
-
-        );
-
-        noiseGain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.045
-
-        );
-
-        noise.connect(filter);
-
-        filter.connect(noiseGain);
-
-        noiseGain.connect(spatial.input);
-
-        oscillator.start(now);
-
-        noise.start(now, random(0, 1));
-
-        this.trackSound(
-
-            [oscillator, noise],
-
-            [
-
-                gain,
-
-                filter,
-
-                noiseGain,
-
-                spatial.panner
-
-            ].filter(Boolean),
-
-            now + duration + 0.02
-
-        );
-
     }
 
     // =========================================
-    // METALLIC COLLISION
+    // METAL COLLISIONS
     // =========================================
 
     playCollision(position, strength = 50) {
 
-        if (!this.canPlay("collision", 0.055)) {
-
-            return;
-
-        }
-
-        const ctx = this.context;
-
-        const now = ctx.currentTime;
-
         const intensity = clamp(
 
-            strength / 300,
+            number(strength, 50) / 180,
 
-            0.15,
+            0.12,
 
             1
-
         );
 
-        const duration =
+        this.playSample(
 
-            0.12 + intensity * 0.18;
-
-        const spatial = this.createSpatialNode(
+            "collision",
 
             position,
 
-            this.effectsGain
+            {
 
+                interval: 0.055,
+
+                priority: 1,
+
+                volume:
+
+                    0.15 +
+
+                    Math.sqrt(intensity) * 0.8,
+
+                minimumPitch:
+
+                    1.04 - intensity * 0.24,
+
+                maximumPitch:
+
+                    1.15 - intensity * 0.15,
+
+                lowpass:
+
+                    3500 + intensity * 6500
+            }
         );
-
-        const sources = [];
-
-        const nodes = [];
-
-        const frequencies = [
-
-            180,
-
-            437,
-
-            913,
-
-            1740
-
-        ];
-
-        frequencies.forEach((frequency, index) => {
-
-            const oscillator =
-
-                ctx.createOscillator();
-
-            const gain = ctx.createGain();
-
-            oscillator.type = "sine";
-
-            oscillator.frequency.value =
-
-                frequency * random(0.92, 1.08);
-
-            gain.gain.setValueAtTime(
-
-                intensity * 0.25 / (index + 1),
-
-                now
-
-            );
-
-            gain.gain.exponentialRampToValueAtTime(
-
-                0.0001,
-
-                now + duration / (1 + index * 0.25)
-
-            );
-
-            oscillator.connect(gain);
-
-            gain.connect(spatial.input);
-
-            oscillator.start(now);
-
-            sources.push(oscillator);
-
-            nodes.push(gain);
-
-        });
-
-        const noise = this.createNoiseSource();
-
-        const filter = ctx.createBiquadFilter();
-
-        const gain = ctx.createGain();
-
-        filter.type = "bandpass";
-
-        filter.frequency.value = 1800;
-
-        filter.Q.value = 0.7;
-
-        gain.gain.setValueAtTime(
-
-            intensity * 0.18,
-
-            now
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.08
-
-        );
-
-        noise.connect(filter);
-
-        filter.connect(gain);
-
-        gain.connect(spatial.input);
-
-        noise.start(now, random(0, 1));
-
-        sources.push(noise);
-
-        nodes.push(filter, gain);
-
-        if (spatial.panner) {
-
-            nodes.push(spatial.panner);
-
-        }
-
-        this.trackSound(
-
-            sources,
-
-            nodes,
-
-            now + duration + 0.02
-
-        );
-
     }
 
     // =========================================
-    // PROJECTILE HIT
+    // PROJECTILE IMPACT
     // =========================================
 
-    playProjectileHit(position, strength = 40) {
+    playProjectileHit(
 
-        if (!this.canPlay("projectileHit", 0.045)) {
+        position,
 
-            return;
+        strength = 40
 
-        }
-
-        const ctx = this.context;
-
-        const now = ctx.currentTime;
+    ) {
 
         const intensity = clamp(
 
-            strength / 100,
+            number(strength, 40) / 100,
 
             0.25,
 
             1
-
         );
 
-        const spatial = this.createSpatialNode(
+        this.playSample(
+
+            "projectileHit",
 
             position,
 
-            this.effectsGain
+            {
 
+                interval: 0.035,
+
+                priority: 3,
+
+                volume:
+
+                    0.35 + intensity * 0.65,
+
+                minimumPitch:
+
+                    0.95 - intensity * 0.12,
+
+                maximumPitch: 1.06,
+
+                referenceDistance: 20
+            }
         );
-
-        const oscillator = ctx.createOscillator();
-
-        const gain = ctx.createGain();
-
-        oscillator.type = "triangle";
-
-        oscillator.frequency.setValueAtTime(
-
-            210,
-
-            now
-
-        );
-
-        oscillator.frequency
-
-            .exponentialRampToValueAtTime(
-
-                55,
-
-                now + 0.12
-
-            );
-
-        gain.gain.setValueAtTime(
-
-            intensity * 0.55,
-
-            now
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.16
-
-        );
-
-        oscillator.connect(gain);
-
-        gain.connect(spatial.input);
-
-        oscillator.start(now);
-
-        this.trackSound(
-
-            [oscillator],
-
-            [
-
-                gain,
-
-                spatial.panner
-
-            ].filter(Boolean),
-
-            now + 0.18
-
-        );
-
     }
 
     // =========================================
-    // RICOCHET SOUND
+    // RICOCHETS
     // =========================================
 
     playRicochet(position, bounces = 1) {
 
-        if (!this.canPlay("ricochet", 0.035)) {
+        const count = clamp(
 
-            return;
+            number(bounces, 1),
 
-        }
+            1,
 
-        const ctx = this.context;
+            3
+        );
 
-        const now = ctx.currentTime;
+        this.playSample(
 
-        const spatial = this.createSpatialNode(
+            "ricochet",
 
             position,
 
-            this.effectsGain
+            {
 
+                interval: 0.025,
+
+                priority: 2,
+
+                volume:
+
+                    0.55 + count * 0.08,
+
+                minimumPitch:
+
+                    0.94 + count * 0.025,
+
+                maximumPitch:
+
+                    1.05 + count * 0.035
+            }
         );
-
-        const oscillator = ctx.createOscillator();
-
-        const gain = ctx.createGain();
-
-        const pitch =
-
-            1200 + Math.min(bounces, 3) * 250;
-
-        oscillator.type = "sine";
-
-        oscillator.frequency.setValueAtTime(
-
-            pitch,
-
-            now
-
-        );
-
-        oscillator.frequency
-
-            .exponentialRampToValueAtTime(
-
-                pitch * 0.55,
-
-                now + 0.12
-
-            );
-
-        gain.gain.setValueAtTime(
-
-            0.28,
-
-            now
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.22
-
-        );
-
-        oscillator.connect(gain);
-
-        gain.connect(spatial.input);
-
-        oscillator.start(now);
-
-        this.trackSound(
-
-            [oscillator],
-
-            [
-
-                gain,
-
-                spatial.panner
-
-            ].filter(Boolean),
-
-            now + 0.24
-
-        );
-
     }
 
     // =========================================
-    // COMICAL FALLING VOCALIZATIONS
+    // RECORDED FALLING VOCALIZATIONS
     // =========================================
 
     startFallingVoice(player) {
@@ -1583,233 +2390,153 @@ export class AudioEngine {
 
             !player ||
 
+            !player.falling ||
+
             !F.screamEnabled ||
 
-            !this.canPlay(
+            !this.isReady() ||
 
-                `voice:${player.id}`,
+            this.paused ||
 
-                0.5
+            this.muted ||
 
-            )
+            this.completedVoices.has(player.id) ||
+
+            this.fallingVoices.has(player.id) ||
+
+            this.fallingVoices.size >=
+
+                SETTINGS.maximumFallingVoices
 
         ) {
 
             return;
-
         }
 
-        this.stopFallingVoice(player.id);
+        const selection = this.selectBuffer(
+
+            "scream",
+
+            A.randomizedScreams === false
+
+                ? player.id
+
+                : null
+        );
+
+        if (!selection) return;
 
         const ctx = this.context;
 
-        const now = ctx.currentTime;
+        const source =
+            ctx.createBufferSource();
 
-        const spatial = this.createSpatialNode(
+        source.buffer =
+            selection.buffer;
 
-            player.position,
+        const basePitch =
 
-            this.voiceGain
+            A.randomizedScreams === false
 
-        );
+                ? 1
 
-        // Distinct synthesized vocal profiles.
-        // These are intentionally exaggerated
-        // mechanical character vocalizations.
+                : random(0.92, 1.08);
 
-        const profiles = [
+        source.playbackRate.value =
+            basePitch;
 
-            {
+        const gain =
+            ctx.createGain();
 
-                pitch: 240,
+        gain.gain.value = 0.95;
 
-                formant1: 800,
+        const spatial =
+            this.createSpatialNode(
 
-                formant2: 1250,
+                player.position,
 
-                vibrato: 8,
+                this.voiceGain,
 
-                depth: 18
+                {
 
-            },
+                    referenceDistance: 22,
 
-            {
+                    rolloffFactor: 0.45,
 
-                pitch: 330,
+                    hrtf: false
+                }
+            );
 
-                formant1: 950,
+        source.connect(gain);
 
-                formant2: 1700,
-
-                vibrato: 11,
-
-                depth: 24
-
-            },
-
-            {
-
-                pitch: 165,
-
-                formant1: 650,
-
-                formant2: 1100,
-
-                vibrato: 6,
-
-                depth: 12
-
-            },
-
-            {
-
-                pitch: 420,
-
-                formant1: 1100,
-
-                formant2: 1900,
-
-                vibrato: 13,
-
-                depth: 28
-
-            }
-
-        ];
-
-        const profile = profiles[
-
-            A.randomizedScreams
-
-                ? Math.floor(
-
-                    Math.random() * profiles.length
-
-                )
-
-                : player.id % profiles.length
-
-        ];
-
-        const pitch = profile.pitch *
-
-            random(0.92, 1.08);
-
-        const oscillator = ctx.createOscillator();
-
-        oscillator.type = "sawtooth";
-
-        oscillator.frequency.value = pitch;
-
-        const vibrato = ctx.createOscillator();
-
-        vibrato.type = "sine";
-
-        vibrato.frequency.value =
-
-            profile.vibrato;
-
-        const vibratoGain = ctx.createGain();
-
-        vibratoGain.gain.value =
-
-            profile.depth;
-
-        vibrato.connect(vibratoGain);
-
-        vibratoGain.connect(
-
-            oscillator.frequency
-
-        );
-
-        // Formant filters approximate
-        // resonances of a vocal tract.
-
-        const formant1 =
-
-            ctx.createBiquadFilter();
-
-        formant1.type = "bandpass";
-
-        formant1.frequency.value =
-
-            profile.formant1;
-
-        formant1.Q.value = 5;
-
-        const formant2 =
-
-            ctx.createBiquadFilter();
-
-        formant2.type = "bandpass";
-
-        formant2.frequency.value =
-
-            profile.formant2;
-
-        formant2.Q.value = 7;
-
-        const voiceGain = ctx.createGain();
-
-        voiceGain.gain.setValueAtTime(
-
-            0.0001,
-
-            now
-
-        );
-
-        voiceGain.gain.exponentialRampToValueAtTime(
-
-            0.32,
-
-            now + 0.07
-
-        );
-
-        oscillator.connect(formant1);
-
-        oscillator.connect(formant2);
-
-        formant1.connect(voiceGain);
-
-        formant2.connect(voiceGain);
-
-        voiceGain.connect(spatial.input);
-
-        oscillator.start(now);
-
-        vibrato.start(now);
+        gain.connect(spatial.input);
 
         const voice = {
 
-            playerId: player.id,
-
             player,
 
-            pitch,
+            playerId: player.id,
 
-            profile,
+            source,
 
-            oscillator,
-
-            vibrato,
-
-            vibratoGain,
-
-            formant1,
-
-            formant2,
-
-            gain: voiceGain,
+            gain,
 
             panner: spatial.panner,
 
-            started: now,
+            basePitch,
 
-            stopping: false
+            started: ctx.currentTime,
 
+            generation:
+                this.roundGeneration,
+
+            cleaned: false
+        };
+
+        voice.cleanup = () => {
+
+            if (voice.cleaned) return;
+
+            voice.cleaned = true;
+
+            source.onended = null;
+
+            disconnect(source);
+
+            disconnect(gain);
+
+            disconnect(spatial.panner);
+
+            if (
+
+                this.fallingVoices.get(
+                    player.id
+                ) === voice
+
+            ) {
+
+                this.fallingVoices.delete(
+                    player.id
+                );
+            }
+        };
+
+        source.onended = () => {
+
+            if (
+
+                voice.generation ===
+
+                this.roundGeneration
+
+            ) {
+
+                this.completedVoices.add(
+                    player.id
+                );
+            }
+
+            voice.cleanup();
         };
 
         this.fallingVoices.set(
@@ -1817,20 +2544,55 @@ export class AudioEngine {
             player.id,
 
             voice
-
         );
 
+        try {
+
+            // Resume partway through the sample
+            // if a browser interruption occurred.
+
+            const offset = clamp(
+
+                number(player.fallTime) * basePitch,
+
+                0,
+
+                Math.max(
+
+                    0,
+
+                    selection.buffer.duration - 0.05
+                )
+            );
+
+            source.start(
+
+                ctx.currentTime,
+
+                offset
+            );
+
+            this.playedSoundCount++;
+
+        } catch (error) {
+
+            voice.cleanup();
+
+            this.recordError(error);
+        }
     }
 
     updateFallingVoices() {
 
         if (!this.isReady()) return;
 
-        const now = this.context.currentTime;
+        const now =
+            this.context.currentTime;
 
         for (const [id, voice] of this.fallingVoices) {
 
-            const player = voice.player;
+            const player =
+                voice.player;
 
             if (
 
@@ -1838,14 +2600,17 @@ export class AudioEngine {
 
                 player.impacted ||
 
-                now - voice.started > 6
+                voice.generation !==
+
+                    this.roundGeneration ||
+
+                now - voice.started > 8
 
             ) {
 
                 this.stopFallingVoice(id);
 
                 continue;
-
             }
 
             this.setPannerPosition(
@@ -1853,164 +2618,41 @@ export class AudioEngine {
                 voice.panner,
 
                 player.position
-
             );
 
             const doppler =
-
                 this.getDopplerMultiplier(
 
                     player.position,
 
                     player.velocity
-
                 );
 
-            const progress = clamp(
-
-                player.fallTime / 2,
-
-                0,
-
-                1
-
-            );
-
-            // The vocalization changes pitch
-            // as the sphere accelerates downward.
-
-            const expression =
-
-                1 +
-
-                Math.sin(progress * Math.PI) *
-
-                    0.22 -
-
-                progress * 0.18;
-
-            const frequency =
-
-                voice.pitch *
-
-                expression *
-
-                doppler;
-
-            voice.oscillator.frequency
+            voice.source.playbackRate
 
                 .setTargetAtTime(
 
-                    frequency,
+                    voice.basePitch * doppler,
 
                     now,
 
-                    0.035
-
+                    0.045
                 );
-
-            voice.formant1.frequency
-
-                .setTargetAtTime(
-
-                    voice.profile.formant1 *
-
-                        (1 - progress * 0.12),
-
-                    now,
-
-                    0.06
-
-                );
-
-            voice.formant2.frequency
-
-                .setTargetAtTime(
-
-                    voice.profile.formant2 *
-
-                        (1 + progress * 0.08),
-
-                    now,
-
-                    0.06
-
-                );
-
         }
-
     }
 
     stopFallingVoice(playerId) {
 
         const voice =
-
             this.fallingVoices.get(playerId);
 
-        if (!voice || voice.stopping) return;
-
-        voice.stopping = true;
+        if (!voice) return;
 
         this.fallingVoices.delete(playerId);
 
-        const now = this.context.currentTime;
+        stop(voice.source);
 
-        voice.gain.gain.cancelScheduledValues(now);
-
-        voice.gain.gain.setTargetAtTime(
-
-            0.0001,
-
-            now,
-
-            0.015
-
-        );
-
-        const cleanup = () => {
-
-            for (const node of [
-
-                voice.oscillator,
-
-                voice.vibrato,
-
-                voice.vibratoGain,
-
-                voice.formant1,
-
-                voice.formant2,
-
-                voice.gain,
-
-                voice.panner
-
-            ]) {
-
-                try {
-
-                    node?.disconnect();
-
-                } catch {}
-
-            }
-
-        };
-
-        voice.oscillator.onended = cleanup;
-
-        try {
-
-            voice.oscillator.stop(now + 0.07);
-
-            voice.vibrato.stop(now + 0.07);
-
-        } catch {
-
-            cleanup();
-
-        }
-
+        voice.cleanup?.();
     }
 
     stopFallingVoices() {
@@ -2022,203 +2664,63 @@ export class AudioEngine {
         ]) {
 
             this.stopFallingVoice(id);
-
         }
-
     }
 
     // =========================================
-    // ENVIRONMENTAL IMPACT
+    // HEAVY ENVIRONMENTAL IMPACT
     // =========================================
 
-    playFallImpact(position, kineticEnergy = 5000) {
+    playFallImpact(
 
-        if (!this.canPlay("fallImpact", 0.08)) {
+        position,
 
-            return;
+        kineticEnergy = 5000
 
-        }
-
-        const ctx = this.context;
-
-        const now = ctx.currentTime;
+    ) {
 
         const intensity = clamp(
 
-            kineticEnergy / 8000,
+            number(kineticEnergy, 5000) /
+
+                8000,
 
             0.35,
 
             1
-
         );
 
-        const spatial = this.createSpatialNode(
+        this.playSample(
+
+            "fallImpact",
 
             position,
 
-            this.effectsGain
+            {
 
+                interval: 0.035,
+
+                priority: 5,
+
+                volume:
+
+                    0.65 + intensity * 0.5,
+
+                minimumPitch:
+
+                    0.92 - intensity * 0.16,
+
+                maximumPitch: 1,
+
+                referenceDistance: 28,
+
+                rolloffFactor: 0.40
+            }
         );
-
-        // Deep structural impact.
-
-        const bass = ctx.createOscillator();
-
-        const bassGain = ctx.createGain();
-
-        bass.type = "sine";
-
-        bass.frequency.setValueAtTime(
-
-            85,
-
-            now
-
-        );
-
-        bass.frequency
-
-            .exponentialRampToValueAtTime(
-
-                27,
-
-                now + 0.4
-
-            );
-
-        bassGain.gain.setValueAtTime(
-
-            intensity * 0.8,
-
-            now
-
-        );
-
-        bassGain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.55
-
-        );
-
-        bass.connect(bassGain);
-
-        bassGain.connect(spatial.input);
-
-        // Metallic debris and structural resonance.
-
-        const noise = this.createNoiseSource();
-
-        const filter = ctx.createBiquadFilter();
-
-        const noiseGain = ctx.createGain();
-
-        filter.type = "lowpass";
-
-        filter.frequency.setValueAtTime(
-
-            2400,
-
-            now
-
-        );
-
-        filter.frequency
-
-            .exponentialRampToValueAtTime(
-
-                180,
-
-                now + 0.6
-
-            );
-
-        noiseGain.gain.setValueAtTime(
-
-            intensity * 0.55,
-
-            now
-
-        );
-
-        noiseGain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.7
-
-        );
-
-        noise.connect(filter);
-
-        filter.connect(noiseGain);
-
-        noiseGain.connect(spatial.input);
-
-        const metal = ctx.createOscillator();
-
-        const metalGain = ctx.createGain();
-
-        metal.type = "triangle";
-
-        metal.frequency.value =
-
-            random(135, 180);
-
-        metalGain.gain.setValueAtTime(
-
-            intensity * 0.2,
-
-            now
-
-        );
-
-        metalGain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + 0.85
-
-        );
-
-        metal.connect(metalGain);
-
-        metalGain.connect(spatial.input);
-
-        bass.start(now);
-
-        noise.start(now, random(0, 1));
-
-        metal.start(now);
-
-        this.trackSound(
-
-            [bass, noise, metal],
-
-            [
-
-                bassGain,
-
-                filter,
-
-                noiseGain,
-
-                metalGain,
-
-                spatial.panner
-
-            ].filter(Boolean),
-
-            now + 0.9
-
-        );
-
     }
 
     // =========================================
-    // REACTOR AMBIENCE
+    // INDUSTRIAL AMBIENCE
     // =========================================
 
     startAmbience() {
@@ -2227,184 +2729,115 @@ export class AudioEngine {
 
             !this.isReady() ||
 
+            this.paused ||
+
             this.ambience ||
 
-            this.paused
+            document.hidden
 
         ) {
 
             return;
-
         }
+
+        const selection =
+            this.selectBuffer("ambience");
+
+        if (!selection) return;
 
         const ctx = this.context;
 
-        const now = ctx.currentTime;
+        const source =
+            ctx.createBufferSource();
 
-        const gain = ctx.createGain();
+        source.buffer =
+            selection.buffer;
 
-        gain.gain.setValueAtTime(
+        source.loop = true;
 
-            0.0001,
+        const gain =
+            ctx.createGain();
 
-            now
+        gain.gain.value = 0;
 
+        source.connect(gain);
+
+        gain.connect(
+            this.environmentGain
         );
 
-        gain.gain.setTargetAtTime(
+        const ambience = {
 
-            0.18,
+            sources: [source],
 
-            now,
+            nodes: [gain],
 
-            0.8
-
-        );
-
-        gain.connect(this.environmentGain);
-
-        const sources = [];
-
-        const nodes = [gain];
-
-        // Low reactor machinery frequencies.
-
-        for (const frequency of [
-
-            48,
-
-            72,
-
-            96
-
-        ]) {
-
-            const oscillator =
-
-                ctx.createOscillator();
-
-            const oscillatorGain =
-
-                ctx.createGain();
-
-            oscillator.type = "sine";
-
-            oscillator.frequency.value =
-
-                frequency;
-
-            oscillatorGain.gain.value =
-
-                frequency === 48 ? 0.6 : 0.15;
-
-            oscillator.connect(oscillatorGain);
-
-            oscillatorGain.connect(gain);
-
-            oscillator.start(now);
-
-            sources.push(oscillator);
-
-            nodes.push(oscillatorGain);
-
-        }
-
-        // Subtle ventilation and mechanical noise.
-
-        const noise = this.createNoiseSource();
-
-        noise.loop = true;
-
-        const filter = ctx.createBiquadFilter();
-
-        filter.type = "lowpass";
-
-        filter.frequency.value = 260;
-
-        const noiseGain = ctx.createGain();
-
-        noiseGain.gain.value = 0.18;
-
-        noise.connect(filter);
-
-        filter.connect(noiseGain);
-
-        noiseGain.connect(gain);
-
-        noise.start(now);
-
-        sources.push(noise);
-
-        nodes.push(filter, noiseGain);
-
-        // Slow reactor pulsing.
-
-        const pulse = ctx.createOscillator();
-
-        const pulseGain = ctx.createGain();
-
-        pulse.type = "sine";
-
-        pulse.frequency.value = 0.3;
-
-        pulseGain.gain.value = 0.025;
-
-        pulse.connect(pulseGain);
-
-        pulseGain.connect(gain.gain);
-
-        pulse.start(now);
-
-        sources.push(pulse);
-
-        nodes.push(pulseGain);
-
-        this.ambience = {
-
-            sources,
-
-            nodes,
+            source,
 
             gain
-
         };
 
+        this.ambience = ambience;
+
+        source.onended = () => {
+
+            if (this.ambience === ambience) {
+
+                this.ambience = null;
+            }
+
+            disconnect(source);
+
+            disconnect(gain);
+        };
+
+        try {
+
+            source.start();
+
+            this.setGain(
+
+                gain,
+
+                0.65,
+
+                SETTINGS.ambienceFade
+            );
+
+        } catch (error) {
+
+            this.stopAmbience();
+
+            this.recordError(error);
+        }
     }
 
     stopAmbience() {
 
         if (!this.ambience) return;
 
-        const ambience = this.ambience;
+        const ambience =
+            this.ambience;
 
         this.ambience = null;
 
         for (const source of ambience.sources) {
 
-            try {
+            source.onended = null;
 
-                source.stop();
+            stop(source);
 
-                source.disconnect();
-
-            } catch {}
-
+            disconnect(source);
         }
 
         for (const node of ambience.nodes) {
 
-            try {
-
-                node.disconnect();
-
-            } catch {}
-
+            disconnect(node);
         }
-
     }
 
     // =========================================
-    // COUNTDOWN AND ROUND FEEDBACK
+    // INTERFACE FEEDBACK
     // =========================================
 
     playTone(
@@ -2413,138 +2846,88 @@ export class AudioEngine {
 
         duration = 0.15,
 
-        volume = 0.2,
+        level = 0.2,
 
         delay = 0
 
     ) {
 
-        if (!this.canPlay()) return;
+        // Compatibility method.
+        //
+        // Intentionally disabled: the previous
+        // synthesized arcade tones are being
+        // replaced with recorded interface audio.
 
-        const ctx = this.context;
-
-        const now = ctx.currentTime + delay;
-
-        const oscillator = ctx.createOscillator();
-
-        const gain = ctx.createGain();
-
-        oscillator.type = "sine";
-
-        oscillator.frequency.value = frequency;
-
-        gain.gain.setValueAtTime(
-
-            0.0001,
-
-            now
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            Math.max(0.0001, volume),
-
-            now + 0.012
-
-        );
-
-        gain.gain.exponentialRampToValueAtTime(
-
-            0.0001,
-
-            now + duration
-
-        );
-
-        oscillator.connect(gain);
-
-        gain.connect(this.effectsGain);
-
-        oscillator.start(now);
-
-        this.trackSound(
-
-            [oscillator],
-
-            [gain],
-
-            now + duration + 0.02
-
-        );
-
+        return null;
     }
 
     playCountdown(number) {
 
-        this.playTone(
+        const starting = number <= 0;
 
-            number > 0 ? 440 : 880,
+        this.playSample(
 
-            number > 0 ? 0.13 : 0.28,
+            starting
+                ? "start"
+                : "countdown",
 
-            0.25
+            null,
 
+            {
+
+                spatial: false,
+
+                interval: 0.1,
+
+                priority: 4,
+
+                volume: starting ? 0.9 : 0.65,
+
+                pitch: 1
+            }
         );
-
     }
 
     playRoundWin() {
 
-        const notes = [
+        this.playSample(
 
-            523.25,
+            "win",
 
-            659.25,
+            null,
 
-            783.99,
+            {
 
-            1046.50
+                spatial: false,
 
-        ];
+                priority: 5,
 
-        notes.forEach((frequency, index) => {
+                volume: 0.85,
 
-            this.playTone(
-
-                frequency,
-
-                0.24,
-
-                0.18,
-
-                index * 0.09
-
-            );
-
-        });
-
+                pitch: 1
+            }
+        );
     }
 
     playRoundLoss() {
 
-        this.playTone(
+        this.playSample(
 
-            330,
+            "loss",
 
-            0.22,
+            null,
 
-            0.15
+            {
 
+                spatial: false,
+
+                priority: 5,
+
+                volume: 0.75,
+
+                pitch: 1
+            }
         );
-
-        this.playTone(
-
-            220,
-
-            0.35,
-
-            0.15,
-
-            0.16
-
-        );
-
     }
 
     // =========================================
@@ -2557,25 +2940,22 @@ export class AudioEngine {
 
         for (const event of events) {
 
-            this.handleEvent(event);
+            try {
 
+                this.handleEvent(event);
+
+            } catch (error) {
+
+                this.recordError(error);
+            }
         }
-
     }
 
     handleEvent(event) {
 
-        if (!event || !event.type) return;
+        if (!event?.type) return;
 
-        const position = {
-
-            x: event.x || 0,
-
-            y: event.y ?? W.platformElevation,
-
-            z: event.z || 0
-
-        };
+        const position = positionOf(event);
 
         switch (event.type) {
 
@@ -2586,7 +2966,6 @@ export class AudioEngine {
                     position,
 
                     event.playerId
-
                 );
 
                 break;
@@ -2600,7 +2979,6 @@ export class AudioEngine {
                     position,
 
                     event.strength
-
                 );
 
                 break;
@@ -2612,7 +2990,6 @@ export class AudioEngine {
                     position,
 
                     event.strength
-
                 );
 
                 break;
@@ -2624,61 +3001,66 @@ export class AudioEngine {
                     position,
 
                     event.bounces
-
                 );
 
                 break;
 
             case "protectedHit":
 
-                this.playTone(
+                this.playSample(
 
-                    1100,
+                    "protectedHit",
 
-                    0.07,
+                    position,
 
-                    0.06
+                    {
 
+                        interval: 0.08,
+
+                        priority: 1,
+
+                        volume: 0.45
+                    }
                 );
 
                 break;
 
             case "bankShot":
 
-                this.playTone(
+                this.playSample(
 
-                    880,
+                    "bankShot",
 
-                    0.12,
+                    null,
 
-                    0.12
+                    {
 
+                        spatial: false,
+
+                        priority: 3,
+
+                        volume: 0.65
+                    }
                 );
 
                 break;
 
             case "doubleRicochet":
 
-                this.playTone(
+                this.playSample(
 
-                    1046.5,
+                    "doubleRicochet",
 
-                    0.15,
+                    null,
 
-                    0.15
+                    {
 
-                );
+                        spatial: false,
 
-                this.playTone(
+                        priority: 4,
 
-                    1318.5,
-
-                    0.15,
-
-                    0.12,
-
-                    0.08
-
+                        volume: 0.8
+                    }
                 );
 
                 break;
@@ -2690,17 +3072,16 @@ export class AudioEngine {
                     this.playerManager.getPlayer(
 
                         event.playerId
-
                     );
 
                 if (player?.falling) {
 
-                    this.startFallingVoice(player);
-
+                    this.startFallingVoice(
+                        player
+                    );
                 }
 
                 break;
-
             }
 
             case "fallImpact":
@@ -2708,7 +3089,11 @@ export class AudioEngine {
                 this.stopFallingVoice(
 
                     event.playerId
+                );
 
+                this.completedVoices.add(
+
+                    event.playerId
                 );
 
                 this.playFallImpact(
@@ -2716,13 +3101,10 @@ export class AudioEngine {
                     position,
 
                     event.kineticEnergy
-
                 );
 
                 break;
-
         }
-
     }
 
     // =========================================
@@ -2733,55 +3115,148 @@ export class AudioEngine {
 
         if (
 
-            !this.isReady() ||
+            this.disposed ||
 
-            this.paused
+            !this.enabled ||
+
+            document.hidden
 
         ) {
 
             return;
-
         }
 
         const dt = clamp(
 
-            Number(deltaTime) || 0,
+            number(deltaTime),
 
             0,
 
             0.1
-
         );
 
-        this.updateListener(dt);
+        // Recover interrupted audio independently
+        // of the current match or round number.
 
-        // Resume vocalizations if a player
-        // is still falling after an interruption.
+        if (!this.isReady()) {
 
-        if (!this.muted && F.screamEnabled) {
+            if (
 
-            for (const player of
+                this.context &&
 
-                this.playerManager.getFallingPlayers()
+                !this.paused
 
             ) {
 
+                this.recoveryTimer += dt;
+
                 if (
 
-                    !this.fallingVoices.has(player.id)
+                    this.recoveryTimer >=
+
+                    SETTINGS.recoveryInterval
 
                 ) {
 
-                    this.startFallingVoice(player);
+                    this.recoveryTimer = 0;
 
+                    this.recoverAudio()
+
+                        .catch(() => {});
                 }
-
             }
 
+            return;
+        }
+
+        if (this.paused) return;
+
+        this.recoveryTimer = 0;
+
+        this.listenerTimer += dt;
+
+        if (
+
+            this.listenerTimer >=
+
+            SETTINGS.listenerUpdateInterval
+
+        ) {
+
+            const elapsed =
+                this.listenerTimer;
+
+            this.listenerTimer = 0;
+
+            this.updateListener(elapsed);
+        }
+
+        if (!this.ambience) {
+
+            this.startAmbience();
+        }
+
+        if (
+
+            !this.muted &&
+
+            F.screamEnabled
+
+        ) {
+
+            const fallingPlayers =
+
+                this.playerManager
+
+                    .getFallingPlayers();
+
+            for (const player of fallingPlayers) {
+
+                if (
+
+                    !this.fallingVoices.has(
+
+                        player.id
+
+                    ) &&
+
+                    !this.completedVoices.has(
+
+                        player.id
+                    )
+
+                ) {
+
+                    this.startFallingVoice(
+                        player
+                    );
+                }
+            }
         }
 
         this.updateFallingVoices();
 
+        // Secondary cleanup protects against
+        // browser-specific missing ended events.
+
+        const now =
+            this.context.currentTime;
+
+        for (const sound of this.activeSounds) {
+
+            if (
+
+                now - sound.started > 30 ||
+
+                sound.generation !==
+
+                    this.roundGeneration
+
+            ) {
+
+                this.stopSound(sound);
+            }
+        }
     }
 
     // =========================================
@@ -2790,6 +3265,23 @@ export class AudioEngine {
 
     getState() {
 
+        const categories = {};
+
+        for (const category of Object.keys(
+
+            AUDIO_LIBRARY
+
+        )) {
+
+            categories[category] =
+
+                this.getAvailableVariants(
+
+                    category
+
+                ).length;
+        }
+
         return {
 
             supported: Boolean(
@@ -2797,60 +3289,112 @@ export class AudioEngine {
                 window.AudioContext ||
 
                 window.webkitAudioContext
-
             ),
 
-            initialized: this.initialized,
+            initialized:
+                this.initialized,
 
             contextState:
 
-                this.context?.state || "inactive",
+                this.context?.state ||
 
-            enabled: this.enabled,
+                "inactive",
 
-            muted: this.muted,
+            enabled:
+                this.enabled,
 
-            paused: this.paused,
+            muted:
+                this.muted,
 
-            spatialAudio: this.spatialAudio,
+            paused:
+                this.paused,
 
-            dopplerEnabled: this.dopplerEnabled,
+            spatialAudio:
+                this.spatialAudio,
 
-            activeSounds: this.activeSounds.size,
+            dopplerEnabled:
+                this.dopplerEnabled,
 
-            fallingVoices: this.fallingVoices.size,
+            activeSounds:
+                this.activeSounds.size,
 
-            ambienceActive: Boolean(this.ambience),
+            fallingVoices:
+                this.fallingVoices.size,
 
-            masterVolume: this.masterVolume,
+            ambienceActive:
+                Boolean(this.ambience),
 
-            effectsVolume: this.effectsVolume,
+            masterVolume:
+                this.masterVolume,
 
-            environmentVolume: this.environmentVolume,
+            effectsVolume:
+                this.effectsVolume,
 
-            voiceVolume: this.voiceVolume
+            environmentVolume:
+                this.environmentVolume,
 
+            voiceVolume:
+                this.voiceVolume,
+
+            actualMasterGain:
+
+                this.masterGain?.gain.value ?? 0,
+
+            audioMode:
+                "RECORDED_SPATIAL",
+
+            assetsLoading:
+                this.assetsLoading,
+
+            assetsLoaded:
+                this.assetsLoaded,
+
+            loadedAssets:
+                this.buffers.size,
+
+            missingAssets:
+                this.failedAssets.size,
+
+            assetCategories:
+                categories,
+
+            failedAssetPaths:
+
+                [...this.failedAssets],
+
+            playedSounds:
+                this.playedSoundCount,
+
+            droppedSounds:
+                this.droppedSoundCount,
+
+            missingSoundRequests:
+                this.missingSoundCount,
+
+            recoveryCount:
+                this.recoveryCount,
+
+            roundGeneration:
+                this.roundGeneration,
+
+            lastError:
+                this.lastError
         };
-
     }
 
     // =========================================
-    // RESET AND CLEANUP
+    // ROUND RESET
     // =========================================
 
     reset() {
 
+        this.roundGeneration++;
+
         this.stopFallingVoices();
 
-        for (const sound of [
+        this.stopAllEffects();
 
-            ...this.activeSounds
-
-        ]) {
-
-            this.stopSound(sound);
-
-        }
+        this.completedVoices.clear();
 
         this.lastSoundTimes.clear();
 
@@ -2863,10 +3407,42 @@ export class AudioEngine {
             y: 0,
 
             z: 0
-
         };
 
+        this.listenerTimer = 0;
+
+        this.recoveryTimer = 0;
+
+        // Round transitions must not inherit
+        // a muted master gain caused by pause.
+
+        this.paused = false;
+
+        this.updateVolumes();
+
+        // Keep decoded audio assets and ambience
+        // alive across rounds. Never recreate the
+        // AudioContext just because a round ended.
+
+        if (
+
+            !this.disposed &&
+
+            this.enabled &&
+
+            this.context
+
+        ) {
+
+            this.recoverAudio()
+
+                .catch(() => {});
+        }
     }
+
+    // =========================================
+    // RESOURCE CLEANUP
+    // =========================================
 
     dispose() {
 
@@ -2874,9 +3450,20 @@ export class AudioEngine {
 
         this.disposed = true;
 
-        this.reset();
+        this.enabled = false;
+
+        this.stopAllEffects();
+
+        this.stopFallingVoices();
 
         this.stopAmbience();
+
+        for (const controller of this.assetControllers) {
+
+            controller.abort();
+        }
+
+        this.assetControllers.clear();
 
         for (const listener of this.listeners) {
 
@@ -2884,10 +3471,10 @@ export class AudioEngine {
 
                 listener.type,
 
-                listener.handler
+                listener.handler,
 
+                listener.options
             );
-
         }
 
         this.listeners.length = 0;
@@ -2902,37 +3489,56 @@ export class AudioEngine {
 
             this.voiceGain,
 
-            this.compressor
+            this.compressor,
+
+            this.limiter
 
         ]) {
 
-            try {
-
-                node?.disconnect();
-
-            } catch {}
-
+            disconnect(node);
         }
 
-        if (
+        if (this.context) {
 
-            this.context &&
+            this.context.onstatechange = null;
 
-            this.context.state !== "closed"
+            if (
 
-        ) {
+                this.context.state !== "closed"
 
-            this.context.close().catch(() => {});
+            ) {
 
+                this.context.close()
+
+                    .catch(() => {});
+            }
         }
+
+        this.buffers.clear();
+
+        this.failedAssets.clear();
+
+        this.assetErrors.clear();
+
+        this.lastVariants.clear();
+
+        this.lastSoundTimes.clear();
+
+        this.completedVoices.clear();
 
         this.initialized = false;
 
-        this.noiseBuffer = null;
+        this.assetsLoaded = false;
 
+        this.assetsLoading = false;
+
+        this.context = null;
     }
-
 }
+
+// =============================================
+// FACTORY
+// =============================================
 
 export function createAudio(
 
@@ -2947,7 +3553,5 @@ export function createAudio(
         sceneManager,
 
         playerManager
-
     );
-
 }
